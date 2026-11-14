@@ -49,12 +49,9 @@ public class OutRunCore {
     }
     
     init(config: OutRunCoreConfiguration, syncServices: [any SyncService], allowsMigration: Bool) {
-        guard config.recordableDataTypes.contains(.location) else {
-            fatalError("Invalid OutRunCore configuration. Must include .location as a recordable data type.")
-        }
         // Due to a Swift 6 or iOS bug receiving a CMPedometer update results in an assertion failure. For the time being step data
         // collection will not be supported. For further details see: https://forums.swift.org/t/cmpedometer-breaks-with-swift-6/82091
-        guard !config.recordableDataTypes.contains(.steps) else {
+        guard !config.recordsSteps else {
             fatalError("Invalid OutRunCore configuration. Currently, the ability to record steps is not supported.")
         }
         self.config = config
@@ -304,8 +301,8 @@ public class OutRunCore {
         let recorder = try await WorkoutRecorder(
             database: database,
             locationService: .init(),
-            altitudeService: config.recordableDataTypes.contains(.preciseAltitude) ? .init() : nil,
-            stepService: config.recordableDataTypes.contains(.steps) ? .init() : nil
+            altitudeService: config.recordsPreciseAltitude ? .init() : nil,
+            stepService: config.recordsSteps ? .init() : nil
         )
         self.recorder = recorder
         liveActivityService?.startMonitoring(recorder, userPreferences: userPreferences)

@@ -53,7 +53,7 @@ public class WorkoutRecorder {
     public private(set) var permissionStatuses: [WorkoutRecorderPermission: PermissionStatus]
     /// Indicates the data types that are currently not recorded due to an internal failure. This information should be communicated to the
     /// user together with the recommendation to restart the app.
-    public private(set) var failedDataTypeCollection: [RecordableDataTypes:Error]
+    public private(set) var failedDataTypeCollection: [RecordableDataType: Error]
 
     /// The permissions missing for an ideal recording experience. Check each elements ``WorkoutRecorderPermission/isRequired``
     /// to determine which permissions must be aquired before a recording can be started.

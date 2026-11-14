@@ -16,20 +16,9 @@
 // along with this program. If not, see https://www.gnu.org/licenses/.
 //
 
-import Foundation
-
-/// An OptionSet of data that can be recorded during a workout.
-public struct RecordableDataTypes: OptionSet, Sendable, Hashable {
-    
-    public let rawValue: Int
-    
-    public static let location = RecordableDataTypes(rawValue: 1 << 0)
-    public static let preciseAltitude = RecordableDataTypes(rawValue: 1 << 1)
-    public static let steps = RecordableDataTypes(rawValue: 1 << 2)
-    
-    public static let all: RecordableDataTypes = [.location, .preciseAltitude, .steps]
-    
-    public init(rawValue: Int) {
-        self.rawValue = rawValue
-    }
+/// A type of data that can be recorded during a workout.
+public enum RecordableDataType: Sendable, Hashable, CaseIterable {
+    case location
+    case preciseAltitude
+    case steps
 }

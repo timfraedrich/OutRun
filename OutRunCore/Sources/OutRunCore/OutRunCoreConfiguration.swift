@@ -17,7 +17,6 @@
 //
 
 /// The configuration to set up functionality for OutRunCore.
-/// - warning: The ``recordableDataTypes`` field must contain `.location`, otherwise initialization of the core will cause a fatal error.
 public struct OutRunCoreConfiguration {
     
     /// A name used for the SwiftData ModelContainer and subsequently the database file if writing to disk.
@@ -28,9 +27,12 @@ public struct OutRunCoreConfiguration {
     /// The identifier of the app group in which the database and settings should be stored.
     public var appGroupIdentifier: String?
     
-    /// Specifies the data to be collected during the recording of a workout.
-    /// - warning: Must contain at least `.location`, otherwise initialization of the core will fail.
-    public var recordableDataTypes: RecordableDataTypes
+    /// Indicates whether the altitude should be recorded using the barometer in addition to the altitude provided with locations.
+    public var recordsPreciseAltitude: Bool
+    /// Indicates whether steps should be recorded during a workout.
+    /// - warning: Recording steps is currently not supported, setting this option to `true` will cause a fatal error on initialization
+    /// of the core.
+    public var recordsSteps: Bool
 
     /// Indicates whether a live activity with ``WorkoutAttributes`` should be shown while a workout is recorded.
     /// - note: Requires `NSSupportsLiveActivities` in the Info.plist of the app and a widget extension providing an
@@ -41,13 +43,15 @@ public struct OutRunCoreConfiguration {
         containerName: String? = nil,
         isStoredInMemoryOnly: Bool = false,
         appGroupIdentifier: String? = nil,
-        recordableDataTypes: RecordableDataTypes = [.location],
+        recordsPreciseAltitude: Bool = false,
+        recordsSteps: Bool = false,
         showsWorkoutLiveActivity: Bool = false
     ) {
         self.containerName = containerName
         self.isStoredInMemoryOnly = isStoredInMemoryOnly
         self.appGroupIdentifier = appGroupIdentifier
-        self.recordableDataTypes = recordableDataTypes
+        self.recordsPreciseAltitude = recordsPreciseAltitude
+        self.recordsSteps = recordsSteps
         self.showsWorkoutLiveActivity = showsWorkoutLiveActivity
     }
 }

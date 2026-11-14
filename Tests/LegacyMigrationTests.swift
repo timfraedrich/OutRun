@@ -202,7 +202,7 @@ class LegacyMigrationTests {
     }
 
     private func makeCore() async throws -> OutRunCore {
-        let core = await OutRunCore(config: .init(isStoredInMemoryOnly: true, recordableDataTypes: [.location]))
+        let core = await OutRunCore(config: .init(isStoredInMemoryOnly: true))
         let statusSequence = await MainActor.run { Perceptions { core.status } }.buffer(policy: .unbounded)
         for await status in statusSequence where status != .initializing { break }
         #expect(await core.status == .needsSetup)
@@ -251,7 +251,7 @@ class LegacyMigrationTests {
     }
     
     private func migrateAndCheckResults(for legacyStorageFileName: String, and expectedResults: [RawWorkout]) async throws {
-        let core = await OutRunCore(config: .init(isStoredInMemoryOnly: true, recordableDataTypes: [.location]))
+        let core = await OutRunCore(config: .init(isStoredInMemoryOnly: true))
         let statusSequence = await MainActor.run { Perceptions { core.status } }.buffer(policy: .unbounded)
         for await status in statusSequence where status != .initializing { break }
         #expect(await core.status == .needsSetup)

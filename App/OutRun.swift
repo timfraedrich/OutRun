@@ -75,7 +75,7 @@ struct OutRun: App {
         let config: OutRunCoreConfiguration = .init(
             isStoredInMemoryOnly: false,
             appGroupIdentifier: "group.me.timfraedrich.outrun",
-            recordableDataTypes: [.location, .preciseAltitude],
+            recordsPreciseAltitude: true,
             showsWorkoutLiveActivity: true
         )
         let core = OutRunCore(config: config, syncServices: [HealthSyncService()])

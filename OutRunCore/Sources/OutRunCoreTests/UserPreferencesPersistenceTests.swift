@@ -26,7 +26,7 @@ struct UserPreferencesPersistenceTests {
 
     @Test("Changed Preferences Are Persisted")
     func changedPreferencesArePersisted() async throws {
-        let core = OutRunCore(config: .init(isStoredInMemoryOnly: true, recordableDataTypes: [.location]))
+        let core = OutRunCore(config: .init(isStoredInMemoryOnly: true))
         await core.wait(for: .needsSetup)
         try await core.setup(for: RawUser(name: "Test", preferences: [:], creationDate: .now))
         guard let database = core.database, let userPreferences = core.userPreferences else { throw "Core was not initialized." }
