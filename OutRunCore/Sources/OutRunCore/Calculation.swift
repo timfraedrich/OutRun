@@ -322,7 +322,43 @@ public enum Calculation {
         }
         return distance
     }
-    
+
+    /// Calculates the cumulative active distance and active duration at every route sample, sorted by timestamp.
+    ///
+    /// Distance is counted like in ``calculateDistance(from:and:)``: only between consecutive samples of the same active section. The
+    /// active duration is the time since `startDate` minus the merged pause time before the sample, so it stays frozen while paused.
+    public static func calculateProgress(
+        from route: [any WorkoutRouteDataSampleProtocol],
+        pauses: [any WorkoutPauseProtocol],
+        startDate: Date
+    ) -> [WorkoutProgress] {
+        []
+    }
+
+    /// Calculates the active duration at which the provided distance was reached by linear interpolation between the surrounding
+    /// checkpoints.
+    /// - returns: `0` for a distance of `0`, the earliest matching checkpoint's duration on an exact match, or `nil` if the progress is
+    /// empty or the distance has not been reached yet.
+    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
+    /// recording. Runs in O(log n).
+    public static func calculateActiveDuration(atDistance distance: Double, in progress: [WorkoutProgress]) -> TimeInterval? {
+        nil
+    }
+
+    /// Calculates the completed split with the provided 1-based number.
+    /// - returns: `nil` if the split has not been completed yet, `number` is less than `1` or `splitDistance` is not positive.
+    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
+    /// recording. Runs in O(log n).
+    public static func calculateSplit(number: Int, splitDistance: Double, from progress: [WorkoutProgress]) -> WorkoutSplit? {
+        nil
+    }
+
+    /// Calculates all completed splits followed by a partial split for the remaining distance, if there is any.
+    /// - returns: An empty array if the progress is empty or `splitDistance` is not positive.
+    public static func calculateSplits(from progress: [WorkoutProgress], splitDistance: Double) -> [WorkoutSplit] {
+        []
+    }
+
     // MARK: Types
     
     public struct PauseEvent {
