@@ -77,20 +77,12 @@
 			);
 			target = 225E08F62FC219050074232C /* OutRun */;
 		};
-		22AC52B33081134B00620D5F /* Exceptions for "Widgets" folder in "OutRun" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				WorkoutLiveActivity/WorkoutAttributes.swift,
-			);
-			target = 225E08F62FC219050074232C /* OutRun */;
-		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		225C9DDE3077D8A400BB8942 /* Widgets */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				22AC52B33081134B00620D5F /* Exceptions for "Widgets" folder in "OutRun" target */,
 				225C9DEF3077D8A500BB8942 /* Exceptions for "Widgets" folder in "OutRunWidgets" target */,
 			);
 			path = Widgets;

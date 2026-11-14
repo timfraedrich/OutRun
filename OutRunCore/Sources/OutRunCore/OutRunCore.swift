@@ -31,6 +31,7 @@ public class OutRunCore {
     private let logger = Logger(category: "OutRunCore")
     @ObservationIgnored private(set) var database: Database?
     @ObservationIgnored private(set) var syncManager: SyncManager?
+    @ObservationIgnored private let liveActivityService: WorkoutLiveActivityService?
     
     public let config: OutRunCoreConfiguration
     public let syncServices: [any SyncService]
@@ -58,6 +59,7 @@ public class OutRunCore {
         }
         self.config = config
         self.syncServices = syncServices
+        self.liveActivityService = config.showsWorkoutLiveActivity ? .init() : nil
         self.userDefaults = if let name = config.appGroupIdentifier, let defaults = UserDefaults(suiteName: name) {
             defaults
         } else {
@@ -306,6 +308,7 @@ public class OutRunCore {
             stepService: config.recordableDataTypes.contains(.steps) ? .init() : nil
         )
         self.recorder = recorder
+        liveActivityService?.startMonitoring(recorder, userPreferences: userPreferences)
         await syncManager?.observeRecording(of: recorder)
         await syncManager?.initialize()
         status = .initialized
@@ -315,6 +318,7 @@ public class OutRunCore {
         status = .needsSetup
         userPreferences = nil
         recorder = nil
+        liveActivityService?.stopMonitoring()
         await syncManager?.deinitialize()
     }
     

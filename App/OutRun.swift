@@ -30,7 +30,6 @@ struct OutRun: App {
 
     @State private var core: OutRunCore
     @State private var backupService: BackupService
-    @State private var liveActivityService: WorkoutLiveActivityService
     @State private var tipJarService: TipJarService
     @State private var mainRouter: Router
     @State private var showLegacyMigrationView: Bool
@@ -76,12 +75,12 @@ struct OutRun: App {
         let config: OutRunCoreConfiguration = .init(
             isStoredInMemoryOnly: false,
             appGroupIdentifier: "group.me.timfraedrich.outrun",
-            recordableDataTypes: [.location, .preciseAltitude]
+            recordableDataTypes: [.location, .preciseAltitude],
+            showsWorkoutLiveActivity: true
         )
         let core = OutRunCore(config: config, syncServices: [HealthSyncService()])
         self.core = core
         backupService = .init(core: core)
-        liveActivityService = .init(core: core)
         tipJarService = .init()
         mainRouter = .init(scope: MainRoutingScope())
         showLegacyMigrationView = LegacyMigrationHelper.isLegacyMigrationAppropriate

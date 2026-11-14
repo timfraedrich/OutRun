@@ -31,16 +31,23 @@ public struct OutRunCoreConfiguration {
     /// Specifies the data to be collected during the recording of a workout.
     /// - warning: Must contain at least `.location`, otherwise initialization of the core will fail.
     public var recordableDataTypes: RecordableDataTypes
+
+    /// Indicates whether a live activity with ``WorkoutAttributes`` should be shown while a workout is recorded.
+    /// - note: Requires `NSSupportsLiveActivities` in the Info.plist of the app and a widget extension providing an
+    /// `ActivityConfiguration` for ``WorkoutAttributes``.
+    public var showsWorkoutLiveActivity: Bool
     
     public init(
         containerName: String? = nil,
         isStoredInMemoryOnly: Bool = false,
         appGroupIdentifier: String? = nil,
-        recordableDataTypes: RecordableDataTypes = [.location]
+        recordableDataTypes: RecordableDataTypes = [.location],
+        showsWorkoutLiveActivity: Bool = false
     ) {
         self.containerName = containerName
         self.isStoredInMemoryOnly = isStoredInMemoryOnly
         self.appGroupIdentifier = appGroupIdentifier
         self.recordableDataTypes = recordableDataTypes
+        self.showsWorkoutLiveActivity = showsWorkoutLiveActivity
     }
 }

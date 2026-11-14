@@ -18,10 +18,9 @@
 
 import ActivityKit
 import OSLog
-import OutRunCore
 import Perception
 
-/// Keeps a live activity in sync with the workout recorded by the ``WorkoutRecorder`` of the core.
+/// Keeps a live activity in sync with the workout recorded by a ``WorkoutRecorder``.
 @MainActor
 final class WorkoutLiveActivityService {
 
@@ -30,34 +29,25 @@ final class WorkoutLiveActivityService {
     private static let minimumUpdateInterval: Duration = .seconds(1)
     private nonisolated static let logger = Logger(category: "WorkoutLiveActivityService")
 
-    private let core: OutRunCore
     private var activityID: Activity<WorkoutAttributes>.ID?
+    private var monitoringTask: Task<Void, Never>?
 
-    /// Starts monitoring the recorder of the provided core for as long as the app is running, independent of any UI being loaded.
-    init(core: OutRunCore) {
-        self.core = core
-        Task { await monitorRecorders() }
+    /// Starts, updates and ends the live activity according to the state of the recorder until ``stopMonitoring()`` is called.
+    /// - note: Monitoring a different recorder stops monitoring the previous one.
+    func startMonitoring(_ recorder: WorkoutRecorder, userPreferences: UserPreferences?) {
+        monitoringTask?.cancel()
+        monitoringTask = Task { await monitor(recorder, userPreferences: userPreferences) }
     }
 
-    private func monitorRecorders() async {
-        var monitoredRecorder: WorkoutRecorder?
-        var monitoringTask: Task<Void, Never>?
-        let recorders = Perceptions { [core] () -> WorkoutRecorder? in
-            guard case .initialized = core.status else { return nil }
-            return core.recorder
-        }
-        for await recorder in recorders where recorder !== monitoredRecorder {
-            monitoringTask?.cancel()
-            monitoredRecorder = recorder
-            monitoringTask = recorder.map { recorder in Task { await monitor(recorder) } }
-        }
+    /// - note: A running live activity is left untouched, it is adopted once monitoring is started again.
+    func stopMonitoring() {
+        monitoringTask?.cancel()
+        monitoringTask = nil
     }
 
-    /// Starts, updates and ends the live activity according to the state of the recorder until the calling task is cancelled.
-    /// - note: Cancelling the task leaves a running live activity untouched, it is adopted once monitoring is resumed.
-    private func monitor(_ recorder: WorkoutRecorder) async {
-        let contentStates = Perceptions { [core] in
-            Self.contentState(for: recorder, preferences: core.userPreferences?.preferences)
+    private func monitor(_ recorder: WorkoutRecorder, userPreferences: UserPreferences?) async {
+        let contentStates = Perceptions {
+            Self.contentState(for: recorder, preferences: userPreferences?.preferences)
         }
         for await contentState in contentStates {
             if let contentState {
