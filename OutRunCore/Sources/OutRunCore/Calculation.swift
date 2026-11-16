@@ -332,7 +332,39 @@ public enum Calculation {
         pauses: [any WorkoutPauseProtocol],
         startDate: Date
     ) -> [WorkoutProgress] {
-        []
+        guard !route.isEmpty else { return [] }
+        let sortedRoute = route.sorted(using: KeyPathComparator(\.timestamp))
+        let pauseIntervals = calculateMergedPauseIntervals(from: pauses)
+        let sectioningPauses: [any WorkoutPauseProtocol] = pauseIntervals.map {
+            RawWorkoutPause(startDate: $0.start, endDate: $0.end, userInitiated: false)
+        }
+        let sectionedRoute = calculateSectionedSamples(from: sortedRoute, timestampKeyPath: \.timestamp, pauses: sectioningPauses)
+        var progress = [WorkoutProgress]()
+        progress.reserveCapacity(sortedRoute.count)
+        var distance = 0.0
+        var pauseIndex = 0
+        var completedPauseDuration: TimeInterval = 0
+        for (active, samples) in sectionedRoute {
+            var lastLocation: CLLocation?
+            for sample in samples {
+                if active {
+                    let location = CLLocation(routeSample: sample)
+                    distance += lastLocation.map { $0.distance(from: location) } ?? 0
+                    lastLocation = location
+                }
+                while pauseIndex < pauseIntervals.count, pauseIntervals[pauseIndex].end <= sample.timestamp {
+                    completedPauseDuration += pauseIntervals[pauseIndex].duration
+                    pauseIndex += 1
+                }
+                var activeEnd = sample.timestamp
+                if pauseIndex < pauseIntervals.count, pauseIntervals[pauseIndex].start < activeEnd {
+                    activeEnd = pauseIntervals[pauseIndex].start
+                }
+                let activeDuration = startDate.distance(to: activeEnd) - completedPauseDuration
+                progress.append(.init(distance: distance, activeDuration: activeDuration))
+            }
+        }
+        return progress
     }
 
     /// Calculates the active duration at which the provided distance was reached by linear interpolation between the surrounding
@@ -342,7 +374,15 @@ public enum Calculation {
     /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
     /// recording. Runs in O(log n).
     public static func calculateActiveDuration(atDistance distance: Double, in progress: [WorkoutProgress]) -> TimeInterval? {
-        nil
+        guard !progress.isEmpty else { return nil }
+        guard distance > 0 else { return distance == 0 ? 0 : nil }
+        let index = progress.binarySearch { $0.distance < distance }
+        guard index != progress.endIndex else { return nil }
+        let next = progress[index]
+        guard index > progress.startIndex, next.distance > distance else { return next.activeDuration }
+        let previous = progress[progress.index(before: index)]
+        let fraction = (distance - previous.distance) / (next.distance - previous.distance)
+        return previous.activeDuration + fraction * (next.activeDuration - previous.activeDuration)
     }
 
     /// Calculates the completed split with the provided 1-based number.
@@ -350,13 +390,32 @@ public enum Calculation {
     /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
     /// recording. Runs in O(log n).
     public static func calculateSplit(number: Int, splitDistance: Double, from progress: [WorkoutProgress]) -> WorkoutSplit? {
-        nil
+        guard number >= 1, splitDistance > 0,
+              let startDuration = calculateActiveDuration(atDistance: Double(number - 1) * splitDistance, in: progress),
+              let endDuration = calculateActiveDuration(atDistance: Double(number) * splitDistance, in: progress)
+        else { return nil }
+        return .init(number: number, distance: splitDistance, activeDuration: endDuration - startDuration, isComplete: true)
     }
 
     /// Calculates all completed splits followed by a partial split for the remaining distance, if there is any.
     /// - returns: An empty array if the progress is empty or `splitDistance` is not positive.
     public static func calculateSplits(from progress: [WorkoutProgress], splitDistance: Double) -> [WorkoutSplit] {
-        []
+        guard splitDistance > 0, let last = progress.last else { return [] }
+        var splits = [WorkoutSplit]()
+        while let split = calculateSplit(number: splits.count + 1, splitDistance: splitDistance, from: progress) {
+            splits.append(split)
+        }
+        let completedDistance = Double(splits.count) * splitDistance
+        guard last.distance > completedDistance,
+              let startDuration = calculateActiveDuration(atDistance: completedDistance, in: progress)
+        else { return splits }
+        splits.append(.init(
+            number: splits.count + 1,
+            distance: last.distance - completedDistance,
+            activeDuration: last.activeDuration - startDuration,
+            isComplete: false
+        ))
+        return splits
     }
 
     // MARK: Types
