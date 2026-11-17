@@ -49,6 +49,10 @@ struct SplitCalculationTests {
         return startLocation.distance(from: endLocation)
     }
 
+    private func distance(alongSteps steps: Double...) -> Double {
+        zip(steps, steps.dropFirst()).reduce(0) { $0 + distance(fromStep: $1.0, toStep: $1.1) }
+    }
+
     private func pause(_ startOffset: TimeInterval, _ endOffset: TimeInterval, userInitiated: Bool = true) -> RawWorkoutPause {
         RawWorkoutPause(startDate: date(startOffset), endDate: date(endOffset), userInitiated: userInitiated)
     }
@@ -116,13 +120,13 @@ struct SplitCalculationTests {
 
     @Test("Progress Of Empty Route Is Empty")
     func progressOfEmptyRoute() {
-        #expect(Calculation.calculateProgress(from: [], pauses: [pause(10, 20)], startDate: start).isEmpty)
+        #expect(Calculation.calculateProgress(from: [], pauses: [pause(10, 20)], startDate: start, endDate: nil).isEmpty)
     }
 
     @Test("Progress Without Pauses Accumulates Distance And Elapsed Time")
     func progressWithoutPauses() {
         let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 3), sample(30, step: 4)]
-        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
         let first = distance(fromStep: 0, toStep: 1)
         let second = first + distance(fromStep: 1, toStep: 3)
         let third = second + distance(fromStep: 3, toStep: 4)
@@ -132,7 +136,7 @@ struct SplitCalculationTests {
     @Test("Progress Is Sorted By Timestamp For Unsorted Route")
     func progressOfUnsortedRoute() {
         let route = [sample(30, step: 4), sample(0, step: 0), sample(20, step: 3), sample(10, step: 1)]
-        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
         let first = distance(fromStep: 0, toStep: 1)
         let second = first + distance(fromStep: 1, toStep: 3)
         let third = second + distance(fromStep: 3, toStep: 4)
@@ -141,7 +145,7 @@ struct SplitCalculationTests {
 
     @Test("Distance Is Not Counted During And Across A Pause")
     func progressDistanceExcludesPause() {
-        let result = Calculation.calculateProgress(from: routeWithPause, pauses: [pause(15, 45)], startDate: start)
+        let result = Calculation.calculateProgress(from: routeWithPause, pauses: [pause(15, 45)], startDate: start, endDate: nil)
         let beforePause = distance(fromStep: 0, toStep: 1)
         let afterPause = beforePause + distance(fromStep: 8, toStep: 9)
         #expect(result.count == 6)
@@ -152,7 +156,7 @@ struct SplitCalculationTests {
 
     @Test("Active Duration Is Frozen During A Pause")
     func progressActiveDurationFrozenDuringPause() {
-        let result = Calculation.calculateProgress(from: routeWithPause, pauses: [pause(15, 45)], startDate: start)
+        let result = Calculation.calculateProgress(from: routeWithPause, pauses: [pause(15, 45)], startDate: start, endDate: nil)
         let durations = result.map(\.activeDuration)
         #expect(durations.count == 6)
         for (value, expected) in zip(durations, [0, 10, 15, 15, 20, 30] as [TimeInterval]) {
@@ -171,7 +175,7 @@ struct SplitCalculationTests {
             sample(70, step: 7),
         ]
         let pauses = [pause(30, 45), pause(10, 20, userInitiated: false)]
-        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
         let first = distance(fromStep: 0, toStep: 1)
         let second = first + distance(fromStep: 2, toStep: 4)
         let third = second + distance(fromStep: 5, toStep: 7)
@@ -186,7 +190,7 @@ struct SplitCalculationTests {
             pause(20, 40),
             pause(35, 50, userInitiated: false),
         ]
-        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
         let afterPause = distance(fromStep: 2, toStep: 3)
         expectProgress(result, progress((0, 5), (0, 10), (0, 20), (afterPause, 30)))
     }
@@ -195,7 +199,7 @@ struct SplitCalculationTests {
     func progressWithNestedPauses() {
         let route = [sample(0, step: 0), sample(35, step: 1), sample(50, step: 2)]
         let pauses = [pause(10, 30), pause(20, 40, userInitiated: false), pause(22, 25)]
-        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
         let durations = result.map(\.activeDuration)
         #expect(durations.count == 3)
         for (value, expected) in zip(durations, [0, 10, 20] as [TimeInterval]) {
@@ -206,7 +210,7 @@ struct SplitCalculationTests {
     @Test("First Sample After Start Date Has Elapsed Active Time And No Distance")
     func progressWithDelayedFirstSample() {
         let route = [sample(8, step: 0), sample(18, step: 1)]
-        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
         expectProgress(result, progress((0, 8), (distance(fromStep: 0, toStep: 1), 18)))
     }
 
@@ -225,10 +229,147 @@ struct SplitCalculationTests {
             sample(80, step: 23.5),
         ]
         let pauses = [pause(55, 75, userInitiated: false), pause(22, 33)]
-        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start)
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
         let total = Calculation.calculateDistance(from: route, and: pauses)
         #expect(result.count == route.count)
         #expect(isClose(total, result.last?.distance ?? -1))
+    }
+
+    @Test("Samples Before Start Date Are Ignored")
+    func progressIgnoresSamplesBeforeStart() {
+        let route = [sample(-20, step: -2), sample(-10, step: -1), sample(5, step: 0), sample(15, step: 1), sample(25, step: 2)]
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
+        expectProgress(result, progress((0, 5), (distance(alongSteps: 0, 1), 15), (distance(alongSteps: 0, 1, 2), 25)))
+    }
+
+    @Test("Sample Exactly At Start Date Is Kept")
+    func progressKeepsSampleAtStart() {
+        let route = [sample(5, step: 0), sample(10, step: 1), sample(20, step: 3)]
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: date(10), endDate: nil)
+        expectProgress(result, progress((0, 0), (distance(fromStep: 1, toStep: 3), 10)))
+    }
+
+    @Test("Samples After End Date Are Ignored")
+    func progressIgnoresSamplesAfterEnd() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2), sample(30, step: 3), sample(40, step: 4)]
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: date(25))
+        expectProgress(result, progress((0, 0), (distance(alongSteps: 0, 1), 10), (distance(alongSteps: 0, 1, 2), 20)))
+    }
+
+    @Test("Sample Exactly At End Date Is Dropped")
+    func progressDropsSampleAtEnd() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2), sample(30, step: 3)]
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: date(20))
+        expectProgress(result, progress((0, 0), (distance(fromStep: 0, toStep: 1), 10)))
+    }
+
+    @Test("Samples Are Not Bounded Without End Date")
+    func progressWithoutEndDateKeepsLateSamples() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(3600, step: 2)]
+        let result = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
+        expectProgress(result, progress((0, 0), (distance(alongSteps: 0, 1), 10), (distance(alongSteps: 0, 1, 2), 3600)))
+    }
+
+    @Test("Pause Starting Before Start Date Is Clamped To Start Date")
+    func progressClampsPauseBeforeStart() {
+        let route = [sample(0, step: 0), sample(5, step: 1), sample(10, step: 2), sample(20, step: 3), sample(30, step: 5)]
+        let result = Calculation.calculateProgress(from: route, pauses: [pause(-30, 10)], startDate: start, endDate: nil)
+        expectProgress(result, progress((0, 0), (0, 0), (0, 0), (0, 10), (distance(fromStep: 3, toStep: 5), 20)))
+    }
+
+    @Test("Pause Ending After End Date Is Clamped To End Date")
+    func progressClampsPauseAfterEnd() {
+        let route = [
+            sample(0, step: 0),
+            sample(10, step: 1),
+            sample(20, step: 2),
+            sample(25, step: 3),
+            sample(40, step: 6),
+            sample(70, step: 8),
+        ]
+        let result = Calculation.calculateProgress(from: route, pauses: [pause(20, 60)], startDate: start, endDate: date(30))
+        let beforePause = distance(alongSteps: 0, 1, 2)
+        expectProgress(result, progress((0, 0), (distance(fromStep: 0, toStep: 1), 10), (beforePause, 20), (beforePause, 20)))
+    }
+
+    @Test("Pause Entirely Before Start Date Has No Effect")
+    func progressIgnoresPauseBeforeStart() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2)]
+        let result = Calculation.calculateProgress(from: route, pauses: [pause(-50, -20)], startDate: start, endDate: nil)
+        expectProgress(result, progress((0, 0), (distance(alongSteps: 0, 1), 10), (distance(alongSteps: 0, 1, 2), 20)))
+    }
+
+    @Test("Pause Entirely After End Date Has No Effect")
+    func progressIgnoresPauseAfterEnd() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2)]
+        let result = Calculation.calculateProgress(from: route, pauses: [pause(40, 50)], startDate: start, endDate: date(30))
+        expectProgress(result, progress((0, 0), (distance(alongSteps: 0, 1), 10), (distance(alongSteps: 0, 1, 2), 20)))
+    }
+
+    @Test("Pause Ending Before It Starts Is Ignored")
+    func progressIgnoresInvertedPause() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2), sample(30, step: 3)]
+        let result = Calculation.calculateProgress(from: route, pauses: [pause(25, 15)], startDate: start, endDate: nil)
+        expectProgress(result, progress(
+            (0, 0),
+            (distance(alongSteps: 0, 1), 10),
+            (distance(alongSteps: 0, 1, 2), 20),
+            (distance(alongSteps: 0, 1, 2, 3), 30)
+        ))
+    }
+
+    @Test("Sample At Pause Start Is Active And Sample At Pause End Is Paused")
+    func progressAtPauseBoundaries() {
+        let route = [
+            sample(0, step: 0),
+            sample(10, step: 1),
+            sample(20, step: 2),
+            sample(30, step: 4),
+            sample(40, step: 5),
+            sample(50, step: 7),
+        ]
+        let pauses = [pause(20, 40)]
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
+        let beforePause = distance(alongSteps: 0, 1, 2)
+        expectProgress(result, progress(
+            (0, 0),
+            (distance(fromStep: 0, toStep: 1), 10),
+            (beforePause, 20),
+            (beforePause, 20),
+            (beforePause, 20),
+            (beforePause, 30)
+        ))
+        #expect(isClose(Calculation.calculateDistance(from: route, and: pauses), result.last?.distance ?? -1))
+    }
+
+    @Test("Final Progress Distance Matches Total Distance For Overlapping And Nested Pauses")
+    func progressMatchesDistanceCalculationWithOverlappingPauses() {
+        let route = (0...24).map { sample(TimeInterval($0) * 5, step: Double($0) * 1.5 + Double($0 % 3)) }
+        let pauses = [
+            pause(70, 80),
+            pause(10, 30),
+            pause(25, 45, userInitiated: false),
+            pause(60, 90, userInitiated: false),
+            pause(95, 100),
+            pause(100, 105, userInitiated: false),
+        ]
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
+        let total = Calculation.calculateDistance(from: route, and: pauses)
+        #expect(result.count == route.count)
+        #expect(isClose(total, result.last?.distance ?? -1), "\(String(describing: total)) is not \(String(describing: result.last))")
+    }
+
+    @Test("Final Progress Distance Matches Total Distance Of Samples Within Workout Bounds")
+    func progressMatchesDistanceCalculationWithinBounds() {
+        let route = (-4...28).map { sample(TimeInterval($0) * 5, step: Double($0) * 1.5 + Double(($0 + 4) % 3)) }
+        let pauses = [pause(-10, 5), pause(10, 30), pause(25, 45, userInitiated: false), pause(90, 130)]
+        let endDate = date(100)
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: endDate)
+        let inBoundsRoute = route.filter { $0.timestamp >= start && $0.timestamp < endDate }
+        let total = Calculation.calculateDistance(from: inBoundsRoute, and: pauses)
+        #expect(result.count == inBoundsRoute.count)
+        #expect(isClose(result.first?.distance, 0))
+        #expect(isClose(total, result.last?.distance ?? -1), "\(String(describing: total)) is not \(String(describing: result.last))")
     }
 
     // MARK: calculateActiveDuration
@@ -272,6 +413,47 @@ struct SplitCalculationTests {
         #expect(isClose(Calculation.calculateActiveDuration(atDistance: 150, in: checkpoints), 50))
     }
 
+    @Test("Active Duration Before First Checkpoint Is Interpolated From Workout Start")
+    func activeDurationBeforeFirstCheckpoint() {
+        let checkpoints = progress((50, 20), (100, 40))
+        #expect(isClose(Calculation.calculateActiveDuration(atDistance: 0, in: checkpoints), 0))
+        #expect(isClose(Calculation.calculateActiveDuration(atDistance: 10, in: checkpoints), 4))
+        #expect(isClose(Calculation.calculateActiveDuration(atDistance: 25, in: checkpoints), 10))
+        #expect(isClose(Calculation.calculateActiveDuration(atDistance: 50, in: checkpoints), 20))
+        #expect(isClose(Calculation.calculateActiveDuration(atDistance: 75, in: checkpoints), 30))
+    }
+
+    @Test("Active Duration At Negative Distance Is Nil")
+    func activeDurationAtNegativeDistance() {
+        #expect(Calculation.calculateActiveDuration(atDistance: -0.001, in: regularProgress) == nil)
+        #expect(Calculation.calculateActiveDuration(atDistance: -100, in: regularProgress) == nil)
+        #expect(Calculation.calculateActiveDuration(atDistance: -10, in: progress((50, 20), (100, 40))) == nil)
+    }
+
+    private let notANumberProgress = [
+        WorkoutProgress(distance: 0, activeDuration: 0),
+        WorkoutProgress(distance: 100, activeDuration: 20),
+        WorkoutProgress(distance: .nan, activeDuration: 30),
+        WorkoutProgress(distance: .nan, activeDuration: 40),
+    ]
+
+    private let infiniteProgress = [
+        WorkoutProgress(distance: 0, activeDuration: 0),
+        WorkoutProgress(distance: 100, activeDuration: 20),
+        WorkoutProgress(distance: .infinity, activeDuration: 30),
+        WorkoutProgress(distance: .infinity, activeDuration: 40),
+    ]
+
+    @Test("Active Duration Of Progress With NaN Distance Is Nil", arguments: [0.001, 50, 100, 150, 1_000_000])
+    func activeDurationOfNotANumberProgress(distance: Double) {
+        #expect(Calculation.calculateActiveDuration(atDistance: distance, in: notANumberProgress) == nil)
+    }
+
+    @Test("Active Duration Of Progress With Infinite Distance Is Nil", arguments: [0.001, 50, 100, 150, 1_000_000])
+    func activeDurationOfInfiniteProgress(distance: Double) {
+        #expect(Calculation.calculateActiveDuration(atDistance: distance, in: infiniteProgress) == nil)
+    }
+
     // MARK: calculateSplit
 
     private let regularProgress = [
@@ -288,10 +470,19 @@ struct SplitCalculationTests {
         let first = Calculation.calculateSplit(number: 1, splitDistance: 1000, from: regularProgress)
         let second = Calculation.calculateSplit(number: 2, splitDistance: 1000, from: regularProgress)
         let interpolated = Calculation.calculateSplit(number: 3, splitDistance: 700, from: regularProgress)
-        #expect(isClose(first, to: .init(number: 1, distance: 1000, activeDuration: 300, isComplete: true)), "\(String(describing: first))")
-        #expect(isClose(second, to: .init(number: 2, distance: 1000, activeDuration: 300, isComplete: true)), "\(String(describing: second))")
         #expect(
-            isClose(interpolated, to: .init(number: 3, distance: 700, activeDuration: (600 + 100.0 / 3) - (300 + 0.8 * 180), isComplete: true)),
+            isClose(first, to: .init(number: 1, distance: 1000, activeDuration: 300, isComplete: true)),
+            "\(String(describing: first))"
+        )
+        #expect(
+            isClose(second, to: .init(number: 2, distance: 1000, activeDuration: 300, isComplete: true)),
+            "\(String(describing: second))"
+        )
+        #expect(
+            isClose(
+                interpolated,
+                to: .init(number: 3, distance: 700, activeDuration: (600 + 100.0 / 3) - (300 + 0.8 * 180), isComplete: true)
+            ),
             "\(String(describing: interpolated))"
         )
     }
@@ -328,6 +519,48 @@ struct SplitCalculationTests {
         #expect(
             isClose(split, to: .init(number: 2, distance: mile, activeDuration: splitEnd - splitStart, isComplete: true)),
             "\(String(describing: split))"
+        )
+    }
+
+    @Test("Split Before First Checkpoint Is Interpolated From Workout Start")
+    func splitBeforeFirstCheckpoint() {
+        let checkpoints = progress((50, 20), (100, 40))
+        for number in [1, 3, 6] {
+            let split = Calculation.calculateSplit(number: number, splitDistance: 10, from: checkpoints)
+            #expect(
+                isClose(split, to: .init(number: number, distance: 10, activeDuration: 4, isComplete: true)),
+                "\(String(describing: split))"
+            )
+        }
+    }
+
+    @Test("Split Of Non-Finite Progress Is Nil")
+    func splitOfNonFiniteProgress() {
+        #expect(Calculation.calculateSplit(number: 1, splitDistance: 50, from: notANumberProgress) == nil)
+        #expect(Calculation.calculateSplit(number: 3, splitDistance: 50, from: notANumberProgress) == nil)
+        #expect(Calculation.calculateSplit(number: 1, splitDistance: 50, from: infiniteProgress) == nil)
+        #expect(Calculation.calculateSplit(number: 3, splitDistance: 50, from: infiniteProgress) == nil)
+    }
+
+    @Test("Standing Time Exactly At A Split Boundary Belongs To The Next Split")
+    func standingTimeAtSplitBoundary() {
+        let checkpoints = progress((0, 0), (500, 150), (1000, 300), (1000, 360), (1500, 510), (2000, 660))
+        let first = Calculation.calculateSplit(number: 1, splitDistance: 1000, from: checkpoints)
+        let second = Calculation.calculateSplit(number: 2, splitDistance: 1000, from: checkpoints)
+        #expect(
+            isClose(first, to: .init(number: 1, distance: 1000, activeDuration: 300, isComplete: true)),
+            "\(String(describing: first))"
+        )
+        #expect(
+            isClose(second, to: .init(number: 2, distance: 1000, activeDuration: 360, isComplete: true)),
+            "\(String(describing: second))"
+        )
+        expectSplits(
+            Calculation.calculateSplits(from: checkpoints, splitDistance: 1000),
+            [
+                .init(number: 1, distance: 1000, activeDuration: 300, isComplete: true),
+                .init(number: 2, distance: 1000, activeDuration: 360, isComplete: true),
+            ]
         )
     }
 
@@ -378,7 +611,7 @@ struct SplitCalculationTests {
         let duringPause = (1...9).map { sample(50 + TimeInterval($0) * 10, step: 5 + Double($0) * 3) }
         let afterPause = (0...10).map { sample(150 + TimeInterval($0) * 10, step: 40 + Double($0)) }
         let route = beforePause + duringPause + afterPause
-        let checkpoints = Calculation.calculateProgress(from: route, pauses: [pause(50.001, 149.999)], startDate: start)
+        let checkpoints = Calculation.calculateProgress(from: route, pauses: [pause(50.001, 149.999)], startDate: start, endDate: nil)
         let splitDistance = 300.0
         let movingDuration = splitDistance / distance(fromStep: 0, toStep: 1) * 10
         let splits = Calculation.calculateSplits(from: checkpoints, splitDistance: splitDistance)
@@ -397,5 +630,36 @@ struct SplitCalculationTests {
             let individual = Calculation.calculateSplit(number: split.number, splitDistance: 750, from: checkpoints)
             #expect(isClose(individual, to: split), "\(String(describing: individual)) is not \(split)")
         }
+    }
+
+    @Test("Only The Last Split Is Partial And Splits Add Up To The Whole Progress")
+    func splitsAddUpToProgress() {
+        let checkpoints = progress((0, 3), (180, 50), (420, 130), (420, 130), (1100, 300), (1250, 360), (2600, 800), (3050, 950))
+        let splits = Calculation.calculateSplits(from: checkpoints, splitDistance: 750)
+        #expect(splits.dropLast().allSatisfy { $0.isComplete })
+        #expect(splits.last?.isComplete == false)
+        #expect(isClose(splits.last?.distance, 50))
+        #expect(isClose(splits.reduce(0) { $0 + $1.distance }, 3050))
+        #expect(isClose(splits.reduce(0) { $0 + $1.activeDuration }, 950))
+    }
+
+    @Test("Splits Before First Checkpoint Are Interpolated From Workout Start")
+    func splitsBeforeFirstCheckpoint() {
+        let splits = Calculation.calculateSplits(from: progress((50, 20), (100, 40)), splitDistance: 10)
+        expectSplits(splits, (1...10).map { .init(number: $0, distance: 10, activeDuration: 4, isComplete: true) })
+    }
+
+    @Test("Splits Of Route Shorter Than One Split Are A Single Partial Split")
+    func splitsOfShortRoute() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2)]
+        let checkpoints = Calculation.calculateProgress(from: route, pauses: [], startDate: start, endDate: nil)
+        let splits = Calculation.calculateSplits(from: checkpoints, splitDistance: 1000)
+        expectSplits(splits, [.init(number: 1, distance: distance(alongSteps: 0, 1, 2), activeDuration: 20, isComplete: false)])
+    }
+
+    @Test("Splits Of Non-Finite Progress Are Empty", .disabled("hangs until the non-finite fix"))
+    func splitsOfNonFiniteProgress() {
+        #expect(Calculation.calculateSplits(from: notANumberProgress, splitDistance: 50).isEmpty)
+        #expect(Calculation.calculateSplits(from: infiniteProgress, splitDistance: 50).isEmpty)
     }
 }

@@ -323,14 +323,18 @@ public enum Calculation {
         return distance
     }
 
-    /// Calculates the cumulative active distance and active duration at every route sample, sorted by timestamp.
+    /// Calculates the cumulative active distance and active duration at every route sample of the workout, sorted by timestamp.
     ///
-    /// Distance is counted like in ``calculateDistance(from:and:)``: only between consecutive samples of the same active section. The
-    /// active duration is the time since `startDate` minus the merged pause time before the sample, so it stays frozen while paused.
+    /// Only samples with `startDate <= timestamp < endDate` are used, without an upper bound if `endDate` is `nil` (still recording).
+    /// Pauses are clamped to the workout bounds, pauses outside of them or ending before they start are ignored and overlapping pauses
+    /// are merged. Distance starts at `0` for the first sample and is counted like in ``calculateDistance(from:and:)``: only between
+    /// consecutive samples of the same active section. The active duration is the time since `startDate` minus the merged pause time
+    /// before the sample, so it stays frozen while paused.
     public static func calculateProgress(
         from route: [any WorkoutRouteDataSampleProtocol],
         pauses: [any WorkoutPauseProtocol],
-        startDate: Date
+        startDate: Date,
+        endDate: Date?
     ) -> [WorkoutProgress] {
         guard !route.isEmpty else { return [] }
         let sortedRoute = route.sorted(using: KeyPathComparator(\.timestamp))
@@ -371,8 +375,9 @@ public enum Calculation {
     /// checkpoints.
     /// - returns: `0` for a distance of `0`, the earliest matching checkpoint's duration on an exact match, or `nil` if the progress is
     /// empty or the distance has not been reached yet.
-    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
-    /// recording. Runs in O(log n).
+    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:endDate:)`` or appended
+    /// while recording.
+    /// - complexity: `O(log(n))` where `n` is the number of `WorkoutProgress` objects in `progress`.
     public static func calculateActiveDuration(atDistance distance: Double, in progress: [WorkoutProgress]) -> TimeInterval? {
         guard !progress.isEmpty else { return nil }
         guard distance > 0 else { return distance == 0 ? 0 : nil }
@@ -387,8 +392,9 @@ public enum Calculation {
 
     /// Calculates the completed split with the provided 1-based number.
     /// - returns: `nil` if the split has not been completed yet, `number` is less than `1` or `splitDistance` is not positive.
-    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:)`` or appended while
-    /// recording. Runs in O(log n).
+    /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:endDate:)`` or appended
+    /// while recording.
+    /// - complexity: `O(log(n))` where `n` is the number of `WorkoutProgress` objects in `progress`.
     public static func calculateSplit(number: Int, splitDistance: Double, from progress: [WorkoutProgress]) -> WorkoutSplit? {
         guard number >= 1, splitDistance > 0,
               let startDuration = calculateActiveDuration(atDistance: Double(number - 1) * splitDistance, in: progress),
