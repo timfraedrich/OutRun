@@ -336,9 +336,20 @@ public enum Calculation {
         startDate: Date,
         endDate: Date?
     ) -> [WorkoutProgress] {
-        guard !route.isEmpty else { return [] }
-        let sortedRoute = route.sorted(using: KeyPathComparator(\.timestamp))
-        let pauseIntervals = calculateMergedPauseIntervals(from: pauses)
+        let sortedRoute = route
+            .filter { sample in sample.timestamp >= startDate && endDate.map({ sample.timestamp < $0 }) != false }
+            .sorted(using: KeyPathComparator(\.timestamp))
+        guard !sortedRoute.isEmpty else { return [] }
+        let clampedPauses: [any WorkoutPauseProtocol] = pauses.compactMap { pause in
+            guard pause.startDate <= pause.endDate, pause.endDate > startDate, endDate.map({ pause.startDate < $0 }) != false
+            else { return nil }
+            return RawWorkoutPause(
+                startDate: max(pause.startDate, startDate),
+                endDate: endDate.map { min(pause.endDate, $0) } ?? pause.endDate,
+                userInitiated: false
+            )
+        }
+        let pauseIntervals = calculateMergedPauseIntervals(from: clampedPauses)
         let sectioningPauses: [any WorkoutPauseProtocol] = pauseIntervals.map {
             RawWorkoutPause(startDate: $0.start, endDate: $0.end, userInitiated: false)
         }
@@ -373,19 +384,20 @@ public enum Calculation {
 
     /// Calculates the active duration at which the provided distance was reached by linear interpolation between the surrounding
     /// checkpoints.
+    /// Distances before the first checkpoint are interpolated from an implicit checkpoint at `0` meters and `0` seconds.
     /// - returns: `0` for a distance of `0`, the earliest matching checkpoint's duration on an exact match, or `nil` if the progress is
-    /// empty or the distance has not been reached yet.
+    /// empty, not finite or the distance has not been reached yet.
     /// - note: `progress` must be sorted by distance, as returned by ``calculateProgress(from:pauses:startDate:endDate:)`` or appended
     /// while recording.
     /// - complexity: `O(log(n))` where `n` is the number of `WorkoutProgress` objects in `progress`.
     public static func calculateActiveDuration(atDistance distance: Double, in progress: [WorkoutProgress]) -> TimeInterval? {
-        guard !progress.isEmpty else { return nil }
+        guard let last = progress.last else { return nil }
         guard distance > 0 else { return distance == 0 ? 0 : nil }
+        guard last.distance.isFinite, distance <= last.distance else { return nil }
         let index = progress.binarySearch { $0.distance < distance }
-        guard index != progress.endIndex else { return nil }
         let next = progress[index]
-        guard index > progress.startIndex, next.distance > distance else { return next.activeDuration }
-        let previous = progress[progress.index(before: index)]
+        guard next.distance > distance else { return next.activeDuration }
+        let previous = index > progress.startIndex ? progress[progress.index(before: index)] : WorkoutProgress(distance: 0, activeDuration: 0)
         let fraction = (distance - previous.distance) / (next.distance - previous.distance)
         return previous.activeDuration + fraction * (next.activeDuration - previous.activeDuration)
     }
@@ -404,9 +416,9 @@ public enum Calculation {
     }
 
     /// Calculates all completed splits followed by a partial split for the remaining distance, if there is any.
-    /// - returns: An empty array if the progress is empty or `splitDistance` is not positive.
+    /// - returns: An empty array if the progress is empty or not finite or `splitDistance` is not positive.
     public static func calculateSplits(from progress: [WorkoutProgress], splitDistance: Double) -> [WorkoutSplit] {
-        guard splitDistance > 0, let last = progress.last else { return [] }
+        guard splitDistance > 0, let last = progress.last, last.distance.isFinite else { return [] }
         var splits = [WorkoutSplit]()
         while let split = calculateSplit(number: splits.count + 1, splitDistance: splitDistance, from: progress) {
             splits.append(split)

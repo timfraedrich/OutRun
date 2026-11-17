@@ -657,7 +657,7 @@ struct SplitCalculationTests {
         expectSplits(splits, [.init(number: 1, distance: distance(alongSteps: 0, 1, 2), activeDuration: 20, isComplete: false)])
     }
 
-    @Test("Splits Of Non-Finite Progress Are Empty", .disabled("hangs until the non-finite fix"))
+    @Test("Splits Of Non-Finite Progress Are Empty")
     func splitsOfNonFiniteProgress() {
         #expect(Calculation.calculateSplits(from: notANumberProgress, splitDistance: 50).isEmpty)
         #expect(Calculation.calculateSplits(from: infiniteProgress, splitDistance: 50).isEmpty)
