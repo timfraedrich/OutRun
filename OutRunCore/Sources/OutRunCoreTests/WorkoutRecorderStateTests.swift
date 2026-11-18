@@ -102,6 +102,106 @@ struct WorkoutRecorderStateTests {
         DistanceRecording(state: try makeState(pauseAutomatically: pauseAutomatically, type: type), startDate: startDate)
     }
 
+    /// Starts recording a workout as returned by continuing or recovering it on `continueOffset`: a route with one step on each side
+    /// of a pause, followed by the pause inserted from the end of the recording interruption up to `continueOffset`.
+    private func makeContinuedRecording(
+        pauseAutomatically: Bool = false,
+        interruptedByUser: Bool,
+        continueOffset: TimeInterval
+    ) throws -> DistanceRecording {
+        let route = (0...4).map { RawWorkoutRouteDataSample(from: location(steps: Double($0), at: Double($0), speed: 3)) }
+        let pauses = [
+            RawWorkoutPause(startDate: date(1.5), endDate: date(2.5), userInitiated: true),
+            RawWorkoutPause(startDate: date(5), endDate: date(continueOffset), userInitiated: interruptedByUser)
+        ]
+        let workout = RawWorkout(
+            id: .init(),
+            type: .running,
+            distance: Calculation.calculateDistance(from: route, and: pauses) ?? .zero,
+            startDate: startDate,
+            endDate: nil,
+            energy: nil,
+            repetitions: nil,
+            isRace: false,
+            name: nil,
+            comment: nil,
+            creationDate: startDate,
+            lastEditDate: date(5),
+            source: .native,
+            route: route,
+            pauses: pauses
+        )
+        let state = WorkoutRecorderState(user: makeUser(pauseAutomatically: pauseAutomatically), latestWorkoutType: .running)
+        try state.signalSuccessfulInitialization()
+        try state.startOrContinue(workout, on: date(continueOffset))
+        return DistanceRecording(state: state, startDate: startDate, continuedWorkout: workout, recordingStartDate: date(continueOffset))
+    }
+
+    /// Feeds moving and standing locations with delayed delivery and manual pause taps.
+    /// - returns: The offset to end the recording on.
+    private func simulateRandomRecording(
+        _ recording: DistanceRecording,
+        locationsFrom firstOffset: TimeInterval,
+        tapsFrom tapOffset: TimeInterval,
+        seed: UInt64
+    ) throws -> TimeInterval {
+        var generator = SeededGenerator(seed: seed)
+        let endOfLocations = firstOffset + TimeInterval(Int.random(in: 60...300, using: &generator))
+        var offset = firstOffset
+        var deliveryOffset = firstOffset
+        var position: Double = 0
+        var isStanding = true
+        var modeEndOffset = firstOffset
+        var isManuallyPaused = false
+        var nextTapOffset = tapOffset + Double.random(in: 2...30, using: &generator)
+
+        func tap(upTo limit: TimeInterval) throws {
+            while nextTapOffset <= limit {
+                if isManuallyPaused {
+                    try recording.resume(on: date(nextTapOffset))
+                } else {
+                    try recording.pause(on: date(nextTapOffset))
+                }
+                isManuallyPaused.toggle()
+                nextTapOffset += Double.random(in: 1...40, using: &generator)
+            }
+        }
+
+        while offset < endOfLocations {
+            let interval = Double.random(in: 0.3...2, using: &generator)
+            offset += interval
+            if offset >= modeEndOffset {
+                isStanding.toggle()
+                modeEndOffset = offset + (isStanding ? Double.random(in: 1...15, using: &generator) : Double.random(in: 3...40, using: &generator))
+            }
+            var speed = isStanding ? Double.random(in: 0...0.8, using: &generator) : Double.random(in: 2...4, using: &generator)
+            position += isStanding ? Double.random(in: -0.02...0.02, using: &generator) : speed * interval / 11.1
+            if Int.random(in: 0..<20, using: &generator) == 0 { speed = -1 }
+            let accuracy: CLLocationAccuracy = Int.random(in: 0..<20, using: &generator) == 0 ? 165 : 5
+            deliveryOffset = max(deliveryOffset, offset + Double.random(in: 0...1.5, using: &generator))
+            try tap(upTo: deliveryOffset)
+            try recording.process(location(steps: position, at: offset, speed: speed, accuracy: accuracy))
+        }
+        let endOffset = deliveryOffset + Double.random(in: 0...3, using: &generator)
+        try tap(upTo: endOffset)
+        return endOffset
+    }
+
+    private func expectMatchingProgress(
+        _ recording: DistanceRecording,
+        finalDistance: Double,
+        endDate: Date,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        let progress = Calculation.calculateProgress(from: recording.route, pauses: recording.pauses, startDate: startDate, endDate: endDate)
+        let progressDistance = progress.last?.distance ?? .zero
+        #expect(
+            abs(progressDistance - finalDistance) <= 1e-6 * max(1, finalDistance),
+            "Progress distance \(progressDistance) m instead of \(finalDistance) m",
+            sourceLocation: sourceLocation
+        )
+    }
+
     private func run(_ recording: DistanceRecording, from steps: Int, at offset: TimeInterval, count: Int) throws {
         for index in 0..<count {
             try recording.process(location(steps: Double(steps + index), at: offset + Double(index), speed: 3))
@@ -131,11 +231,21 @@ struct WorkoutRecorderStateTests {
         private var lastPauseStateChangeDate: Date
         private var latestTimestamp: Date
 
-        init(state: WorkoutRecorderState, startDate: Date) {
+        /// - parameter continuedWorkout: The workout the state was started with by continuing or recovering it on `recordingStartDate`,
+        /// whose route and pauses are already persisted.
+        init(
+            state: WorkoutRecorderState,
+            startDate: Date,
+            continuedWorkout: RawWorkout? = nil,
+            recordingStartDate: Date? = nil
+        ) {
             self.state = state
             self.startDate = startDate
-            self.lastPauseStateChangeDate = startDate
-            self.latestTimestamp = startDate
+            self.route = continuedWorkout?.route ?? []
+            self.pauses = continuedWorkout?.pauses ?? []
+            self.lastPauseStateChangeDate = recordingStartDate ?? startDate
+            self.latestTimestamp = recordingStartDate ?? startDate
+            check(state.distance, against: expectedDistance, at: "start")
         }
 
         var expectedDistance: Double {
@@ -583,48 +693,116 @@ struct WorkoutRecorderStateTests {
         arguments: [1, 7, 42, 1_234, 98_765, 2_718_281] as [UInt64]
     )
     func randomizedRecording(seed: UInt64) throws {
-        var generator = SeededGenerator(seed: seed)
         let recording = try makeRecording(pauseAutomatically: true)
-        let duration = TimeInterval(Int.random(in: 60...300, using: &generator))
-        var offset: TimeInterval = 0
-        var deliveryOffset: TimeInterval = 0
-        var position: Double = 0
-        var isStanding = true
-        var modeEndOffset: TimeInterval = 0
-        var isManuallyPaused = false
-        var nextTapOffset = Double.random(in: 2...30, using: &generator)
-
-        func tap(upTo limit: TimeInterval) throws {
-            while nextTapOffset <= limit {
-                if isManuallyPaused {
-                    try recording.resume(on: date(nextTapOffset))
-                } else {
-                    try recording.pause(on: date(nextTapOffset))
-                }
-                isManuallyPaused.toggle()
-                nextTapOffset += Double.random(in: 1...40, using: &generator)
-            }
-        }
-
-        while offset < duration {
-            let interval = Double.random(in: 0.3...2, using: &generator)
-            offset += interval
-            if offset >= modeEndOffset {
-                isStanding.toggle()
-                modeEndOffset = offset + (isStanding ? Double.random(in: 1...15, using: &generator) : Double.random(in: 3...40, using: &generator))
-            }
-            var speed = isStanding ? Double.random(in: 0...0.8, using: &generator) : Double.random(in: 2...4, using: &generator)
-            position += isStanding ? Double.random(in: -0.02...0.02, using: &generator) : speed * interval / 11.1
-            if Int.random(in: 0..<20, using: &generator) == 0 { speed = -1 }
-            let accuracy: CLLocationAccuracy = Int.random(in: 0..<20, using: &generator) == 0 ? 165 : 5
-            deliveryOffset = max(deliveryOffset, offset + Double.random(in: 0...1.5, using: &generator))
-            try tap(upTo: deliveryOffset)
-            try recording.process(location(steps: position, at: offset, speed: speed, accuracy: accuracy))
-        }
-        let endOffset = deliveryOffset + Double.random(in: 0...3, using: &generator)
-        try tap(upTo: endOffset)
+        let endOffset = try simulateRandomRecording(recording, locationsFrom: 0, tapsFrom: 0, seed: seed)
         try recording.end(on: date(endOffset))
         #expect(!recording.route.isEmpty)
+        expectMatchingDistances(recording)
+    }
+
+    // MARK: Recording Start Boundaries
+
+    @Test("A location timestamped before the start is ignored")
+    func locationBeforeStartIsIgnored() throws {
+        let recording = try makeRecording()
+        let result = try recording.process(location(steps: 0, at: -1, speed: 3))
+        #expect(result.sample == nil)
+        #expect(result.pause == nil)
+        #expect(recording.state.route.isEmpty)
+        #expect(recording.state.distance == .zero)
+        try run(recording, from: 1, at: 1, count: 3)
+        #expect(recording.state.route.count == 3)
+        try recording.end(on: date(4))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A location timestamped before the start does not filter out the first location after it")
+    func locationBeforeStartDoesNotFilterNextLocation() throws {
+        let recording = try makeRecording()
+        try recording.process(location(steps: 0, at: -0.3, speed: 3))
+        #expect(try recording.process(location(steps: 0.1, at: 0.1, speed: 3)).sample != nil)
+        try run(recording, from: 1, at: 1, count: 2)
+        try recording.end(on: date(3))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A slow location timestamped before the start does not start an automatic pause")
+    func locationBeforeStartDoesNotStartAutomaticPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try recording.process(location(steps: 0, at: -1, speed: 0))
+        #expect(recording.state.status == .recording)
+        try run(recording, from: 1, at: 6, count: 3)
+        try recording.end(on: date(9))
+        #expect(recording.pauses.isEmpty)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A location timestamped exactly at the start is recorded and counts towards the distance")
+    func locationAtStartCounts() throws {
+        let recording = try makeRecording()
+        #expect(try recording.process(location(steps: 0, at: 0, speed: 3)).sample != nil)
+        try run(recording, from: 1, at: 1, count: 2)
+        #expect(recording.state.distance > 20)
+        let distance = try recording.end(on: date(3))
+        expectMatchingDistances(recording)
+        expectMatchingProgress(recording, finalDistance: distance, endDate: date(3))
+    }
+
+    @Test("The progress used for splits matches the distance when a location before the start was delivered")
+    func progressMatchesDistanceWithLocationBeforeStart() throws {
+        let recording = try makeRecording()
+        try recording.process(location(steps: 0, at: -1, speed: 3))
+        try run(recording, from: 1, at: 1, count: 4)
+        let distance = try recording.end(on: date(5))
+        #expect(distance > 30)
+        expectMatchingDistances(recording)
+        expectMatchingProgress(recording, finalDistance: distance, endDate: date(5))
+    }
+
+    @Test(
+        "The progress used for splits matches the distance in a randomized recording with locations before the start",
+        arguments: [1, 7, 42, 1_234, 98_765, 2_718_281] as [UInt64]
+    )
+    func randomizedRecordingWithLocationsBeforeStart(seed: UInt64) throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        let endOffset = try simulateRandomRecording(recording, locationsFrom: -2, tapsFrom: 0, seed: seed)
+        let distance = try recording.end(on: date(endOffset))
+        #expect(!recording.route.isEmpty)
+        expectMatchingDistances(recording)
+        expectMatchingProgress(recording, finalDistance: distance, endDate: date(endOffset))
+    }
+
+    @Test("A late location timestamped during the interruption of a continued or recovered workout is ignored", arguments: [true, false])
+    func lateLocationDuringInterruptionIsIgnored(interruptedByUser: Bool) throws {
+        let recording = try makeContinuedRecording(interruptedByUser: interruptedByUser, continueOffset: 20)
+        #expect(try recording.process(location(steps: 5, at: 19.5, speed: 3)).sample == nil)
+        #expect(recording.state.route.count == 5)
+        try run(recording, from: 6, at: 21, count: 3)
+        #expect(recording.state.route.count == 8)
+        try recording.end(on: date(24))
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "A location timestamped exactly at the continue date of a continued or recovered workout is recorded like any other",
+        arguments: [true, false]
+    )
+    func locationAtContinueDateIsRecorded(interruptedByUser: Bool) throws {
+        let recording = try makeContinuedRecording(interruptedByUser: interruptedByUser, continueOffset: 20)
+        #expect(try recording.process(location(steps: 5, at: 20, speed: 3)).sample != nil)
+        try run(recording, from: 6, at: 21, count: 3)
+        try recording.end(on: date(24))
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "The live distance matches the stored statistics in a randomized recording of a continued or recovered workout",
+        arguments: [true, false], [1, 7, 42, 1_234, 98_765, 2_718_281] as [UInt64]
+    )
+    func randomizedContinuedRecording(interruptedByUser: Bool, seed: UInt64) throws {
+        let recording = try makeContinuedRecording(pauseAutomatically: true, interruptedByUser: interruptedByUser, continueOffset: 20)
+        let endOffset = try simulateRandomRecording(recording, locationsFrom: 18, tapsFrom: 20, seed: seed)
+        try recording.end(on: date(endOffset))
         expectMatchingDistances(recording)
     }
 }
