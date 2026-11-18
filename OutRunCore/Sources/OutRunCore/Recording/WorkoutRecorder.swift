@@ -338,7 +338,7 @@ public class WorkoutRecorder {
         do {
             guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
             let date: Date = .now
-            if let pause = try state.end(on: date) {
+            if let pause = try state.end(on: date).pause {
                 try await database.addPause(pause, toWorkoutWith: identifier)
             }
             let workout = try await database.finalizeWorkout(with: identifier, endDate: date)

@@ -65,7 +65,7 @@ struct WorkoutRecorderStateTests {
     }
 
     private func location(
-        steps: Int,
+        steps: Double,
         at offset: TimeInterval,
         speed: CLLocationSpeed = -1,
         accuracy: CLLocationAccuracy = 5
@@ -94,7 +94,107 @@ struct WorkoutRecorderStateTests {
         count: Int
     ) throws -> [RawWorkoutPause] {
         try (0..<count).compactMap { index in
-            try state.processLocation(location(steps: steps + index, at: offset + Double(index), speed: 3), with: nil).pause
+            try state.processLocation(location(steps: Double(steps + index), at: offset + Double(index), speed: 3), with: nil).pause
+        }
+    }
+
+    private func makeRecording(pauseAutomatically: Bool = false, type: WorkoutType = .running) throws -> DistanceRecording {
+        DistanceRecording(state: try makeState(pauseAutomatically: pauseAutomatically, type: type), startDate: startDate)
+    }
+
+    private func run(_ recording: DistanceRecording, from steps: Int, at offset: TimeInterval, count: Int) throws {
+        for index in 0..<count {
+            try recording.process(location(steps: Double(steps + index), at: offset + Double(index), speed: 3))
+        }
+    }
+
+    private func expectMatchingDistances(_ recording: DistanceRecording, sourceLocation: SourceLocation = #_sourceLocation) {
+        let mismatches = recording.mismatches
+        #expect(
+            mismatches.isEmpty,
+            "\(mismatches.count) mismatches: \(mismatches.prefix(5).joined(separator: "; "))",
+            sourceLocation: sourceLocation
+        )
+    }
+
+    /// Drives a ``WorkoutRecorderState`` and keeps the samples and pauses it returns, as they are persisted, to compare its live and final
+    /// distance with ``Calculation/calculateDistance(from:and:)``. A running pause is included as if it ended at the latest location.
+    @BackgroundActor
+    private final class DistanceRecording {
+
+        let state: WorkoutRecorderState
+        private let startDate: Date
+        private(set) var route: [RawWorkoutRouteDataSample] = []
+        private(set) var pauses: [RawWorkoutPause] = []
+        private(set) var mismatches: [String] = []
+        private var runningPauseStart: Date?
+        private var lastPauseStateChangeDate: Date
+        private var latestTimestamp: Date
+
+        init(state: WorkoutRecorderState, startDate: Date) {
+            self.state = state
+            self.startDate = startDate
+            self.lastPauseStateChangeDate = startDate
+            self.latestTimestamp = startDate
+        }
+
+        var expectedDistance: Double {
+            var pauses: [any WorkoutPauseProtocol] = pauses
+            if let runningPauseStart {
+                let end = max(runningPauseStart, latestTimestamp)
+                pauses.append(RawWorkoutPause(startDate: runningPauseStart, endDate: end, userInitiated: false))
+            }
+            return Calculation.calculateDistance(from: route, and: pauses) ?? .zero
+        }
+
+        @discardableResult
+        func process(_ location: CLLocation) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?) {
+            let previousStatus = state.status
+            let result = try state.processLocation(location, with: nil)
+            if let sample = result.sample { route.append(sample) }
+            if let pause = result.pause { pauses.append(pause) }
+            latestTimestamp = max(latestTimestamp, location.timestamp)
+            if previousStatus == .recording, state.status == .paused(manual: false) {
+                let pauseStart = max(location.timestamp, lastPauseStateChangeDate)
+                runningPauseStart = pauseStart
+                lastPauseStateChangeDate = pauseStart
+            } else if previousStatus == .paused(manual: false), state.status == .recording {
+                runningPauseStart = nil
+                lastPauseStateChangeDate = location.timestamp
+            }
+            check(state.distance, against: expectedDistance, at: "location at \(offset(of: location.timestamp)) s")
+            return result
+        }
+
+        func pause(on date: Date) throws {
+            let pauseStart = max(date, lastPauseStateChangeDate)
+            if let pause = try state.pause(on: date) { pauses.append(pause) }
+            runningPauseStart = pauseStart
+            lastPauseStateChangeDate = pauseStart
+        }
+
+        func resume(on date: Date) throws {
+            if let pause = try state.resume(on: date) { pauses.append(pause) }
+            runningPauseStart = state.status == .paused(manual: false) ? date : nil
+            lastPauseStateChangeDate = date
+        }
+
+        @discardableResult
+        func end(on date: Date) throws -> Double {
+            let result = try state.end(on: date)
+            if let pause = result.pause { pauses.append(pause) }
+            runningPauseStart = nil
+            check(result.distance, against: expectedDistance, at: "end at \(offset(of: date)) s")
+            return result.distance
+        }
+
+        private func check(_ distance: Double, against expectedDistance: Double, at moment: String) {
+            guard abs(distance - expectedDistance) > 1e-6 * max(1, abs(expectedDistance)) else { return }
+            mismatches.append("\(distance) m instead of \(expectedDistance) m after \(moment)")
+        }
+
+        private func offset(of date: Date) -> TimeInterval {
+            startDate.distance(to: date)
         }
     }
 
@@ -151,7 +251,7 @@ struct WorkoutRecorderStateTests {
         let state = try makeState()
         try run(state, from: 0, at: 1, count: 2)
         _ = try state.pause(on: date(3))
-        let pause = try state.end(on: date(20))
+        let pause = try state.end(on: date(20)).pause
         #expect(pause?.startDate == date(3))
         #expect(pause?.endDate == date(20))
         #expect(pause?.userInitiated == true)
@@ -163,7 +263,7 @@ struct WorkoutRecorderStateTests {
         let state = try makeState(pauseAutomatically: true)
         try run(state, from: 0, at: 1, count: 2)
         _ = try state.processLocation(location(steps: 2, at: 3, speed: 0), with: nil)
-        let pause = try state.end(on: date(20))
+        let pause = try state.end(on: date(20)).pause
         #expect(pause?.startDate == date(3))
         #expect(pause?.endDate == date(20))
         #expect(pause?.userInitiated == false)
@@ -210,7 +310,7 @@ struct WorkoutRecorderStateTests {
         _ = try state.processLocation(location(steps: 2, at: 9.5, speed: 0), with: nil)
         #expect(state.status == .paused(manual: false))
         #expect(state.activeDuration.timeInterval(for: date(20)) == 3)
-        let pause = try state.end(on: date(20))
+        let pause = try state.end(on: date(20)).pause
         #expect(pause?.startDate == date(10))
     }
 
@@ -240,7 +340,7 @@ struct WorkoutRecorderStateTests {
         #expect(pause?.startDate == date(4))
         #expect(pause?.endDate == date(61))
         let distanceAfterResume = state.distance
-        try run(state, from: 12, at: 62, count: 2)
+        try run(state, from: 12, at: 62, count: 3)
         #expect(state.distance > distanceAfterResume + 20)
     }
 
@@ -275,5 +375,256 @@ struct WorkoutRecorderStateTests {
         let pause = try state.processLocation(location(steps: 3, at: 10, speed: 0), with: nil).pause
         #expect(state.status == .recording)
         #expect(pause?.startDate == date(3))
+    }
+
+    // MARK: Distance Consistency
+
+    @Test("The location starting an automatic pause counts towards the distance")
+    func locationStartingAutomaticPauseCounts() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 0)).sample != nil)
+        #expect(recording.state.status == .paused(manual: false))
+        for offset in stride(from: 5.0, through: 11, by: 1) {
+            try recording.process(location(steps: 3, at: offset, speed: 0))
+        }
+        #expect(try recording.process(location(steps: 3, at: 12, speed: 3)).sample == nil)
+        #expect(recording.state.status == .recording)
+        #expect(recording.pauses.count == 1)
+        try run(recording, from: 4, at: 13, count: 3)
+        try recording.end(on: date(16))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("The location ending an automatic pause does not count towards the distance")
+    func locationEndingAutomaticPauseDoesNotCount() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        #expect(try recording.process(location(steps: 2, at: 4, speed: 0)).sample == nil)
+        #expect(recording.state.status == .paused(manual: false))
+        for offset in stride(from: 5.0, through: 9, by: 1) {
+            try recording.process(location(steps: 2, at: offset, speed: 0))
+        }
+        #expect(try recording.process(location(steps: 3, at: 10, speed: 3)).sample != nil)
+        #expect(recording.state.status == .recording)
+        #expect(recording.pauses.count == 1)
+        try run(recording, from: 4, at: 11, count: 3)
+        try recording.end(on: date(14))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A discarded short automatic pause does not interrupt the distance")
+    func discardedShortAutomaticPauseKeepsDistance() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.process(location(steps: 3, at: 4, speed: 0))
+        #expect(try recording.process(location(steps: 4, at: 6, speed: 0.5)).sample != nil)
+        #expect(recording.state.status == .paused(manual: false))
+        #expect(try recording.process(location(steps: 5, at: 7, speed: 3)).pause == nil)
+        #expect(recording.state.status == .recording)
+        try run(recording, from: 6, at: 8, count: 3)
+        try recording.end(on: date(11))
+        #expect(recording.pauses.isEmpty)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("Ending during a confirmed automatic pause keeps the distance to the location starting it")
+    func endDuringConfirmedAutomaticPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.process(location(steps: 3, at: 4, speed: 0))
+        #expect(try recording.process(location(steps: 4, at: 8, speed: 0.5)).sample != nil)
+        try recording.end(on: date(12))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("Ending during a short automatic pause keeps the distance through it")
+    func endDuringShortAutomaticPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.process(location(steps: 3, at: 4, speed: 0))
+        #expect(try recording.process(location(steps: 4, at: 6, speed: 0.5)).sample != nil)
+        #expect(recording.state.status == .paused(manual: false))
+        try recording.end(on: date(7))
+        #expect(recording.pauses.isEmpty)
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "A short automatic pause ending because it no longer applies does not interrupt the distance",
+        arguments: [false, true]
+    )
+    func shortAutomaticPauseEndingAsNoLongerApplicable(byChangingWorkoutType: Bool) throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.process(location(steps: 3, at: 4, speed: 0))
+        #expect(try recording.process(location(steps: 4, at: 5, speed: 0)).sample != nil)
+        #expect(recording.state.status == .paused(manual: false))
+        if byChangingWorkoutType {
+            recording.state.changeWorkoutType(to: .hiking)
+        } else {
+            recording.state.update(basedOn: makeUser(pauseAutomatically: false))
+        }
+        #expect(try recording.process(location(steps: 5, at: 6, speed: 0)).pause == nil)
+        #expect(recording.state.status == .recording)
+        try run(recording, from: 6, at: 7, count: 2)
+        try recording.end(on: date(9))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A location timestamped before a manual pause but processed after it counts towards the distance")
+    func delayedLocationBeforeManualPauseCounts() throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.pause(on: date(4.5))
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 3)).sample != nil)
+        try recording.resume(on: date(10))
+        try run(recording, from: 4, at: 11, count: 3)
+        try recording.end(on: date(14))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A location timestamped before a manual resume but processed after it does not count towards the distance")
+    func delayedLocationBeforeManualResumeDoesNotCount() throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.pause(on: date(3.5))
+        try recording.resume(on: date(10))
+        #expect(try recording.process(location(steps: 3, at: 9.8, speed: 3)).sample != nil)
+        try run(recording, from: 4, at: 11, count: 3)
+        try recording.end(on: date(14))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A short automatic pause superseded by a manual pause is kept including the location starting it")
+    func shortAutomaticPauseSupersededByManualPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 0)).sample != nil)
+        #expect(try recording.process(location(steps: 4, at: 5, speed: 1.2)).sample != nil)
+        try recording.pause(on: date(6))
+        #expect(recording.pauses.first?.startDate == date(4))
+        #expect(recording.pauses.first?.endDate == date(6))
+        #expect(recording.pauses.first?.userInitiated == false)
+        try recording.process(location(steps: 5, at: 7, speed: 3))
+        try recording.resume(on: date(9))
+        #expect(recording.state.status == .recording)
+        try run(recording, from: 6, at: 10, count: 3)
+        try recording.end(on: date(13))
+        #expect(recording.pauses.count == 2)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("The distance during a short automatic pause superseded by a manual pause is not added back")
+    func distanceDuringSupersededShortAutomaticPauseIsNotAddedBack() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        #expect(try recording.process(location(steps: 2, at: 4, speed: 0)).sample == nil)
+        #expect(try recording.process(location(steps: 3, at: 5, speed: 1.2)).sample != nil)
+        try recording.pause(on: date(6))
+        try recording.process(location(steps: 4, at: 7, speed: 3))
+        try recording.resume(on: date(9))
+        try run(recording, from: 5, at: 10, count: 3)
+        try recording.end(on: date(13))
+        #expect(recording.pauses.count == 2)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("The distance matches for an automatic pause continuing after a manual pause")
+    func automaticPauseContinuingAfterManualPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 2)
+        try recording.pause(on: date(3))
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 0)).sample != nil)
+        try recording.resume(on: date(10))
+        #expect(recording.state.status == .paused(manual: false))
+        #expect(try recording.process(location(steps: 4, at: 20, speed: 3)).pause?.startDate == date(10))
+        try run(recording, from: 5, at: 21, count: 3)
+        try recording.end(on: date(24))
+        #expect(recording.pauses.count == 2)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("The distance matches for a short automatic pause continuing after a manual pause")
+    func shortAutomaticPauseContinuingAfterManualPause() throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 2)
+        try recording.pause(on: date(3))
+        try recording.process(location(steps: 3, at: 4, speed: 0))
+        try recording.resume(on: date(10))
+        #expect(try recording.process(location(steps: 4, at: 11, speed: 0.5)).sample != nil)
+        #expect(recording.state.status == .paused(manual: false))
+        #expect(try recording.process(location(steps: 5, at: 12, speed: 3)).pause == nil)
+        try run(recording, from: 6, at: 13, count: 2)
+        try recording.end(on: date(15))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("Locations filtered out at automatic pause boundaries do not affect the distance", arguments: [6.0, 10.0])
+    func filteredLocationsAtAutomaticPauseBoundaries(resumeOffset: TimeInterval) throws {
+        let recording = try makeRecording(pauseAutomatically: true)
+        try run(recording, from: 0, at: 1, count: 3)
+        #expect(try recording.process(location(steps: 3, at: 3.3, speed: 0)).sample == nil)
+        #expect(recording.state.status == .paused(manual: false))
+        #expect(try recording.process(location(steps: 3, at: 5, speed: 0)).sample != nil)
+        #expect(try recording.process(location(steps: 3, at: resumeOffset, speed: 3)).sample == nil)
+        #expect(recording.state.status == .recording)
+        try run(recording, from: 4, at: resumeOffset + 1, count: 3)
+        try recording.end(on: date(resumeOffset + 4))
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "The live distance matches the stored statistics in a randomized recording",
+        arguments: [1, 7, 42, 1_234, 98_765, 2_718_281] as [UInt64]
+    )
+    func randomizedRecording(seed: UInt64) throws {
+        var generator = SeededGenerator(seed: seed)
+        let recording = try makeRecording(pauseAutomatically: true)
+        let duration = TimeInterval(Int.random(in: 60...300, using: &generator))
+        var offset: TimeInterval = 0
+        var deliveryOffset: TimeInterval = 0
+        var position: Double = 0
+        var isStanding = true
+        var modeEndOffset: TimeInterval = 0
+        var isManuallyPaused = false
+        var nextTapOffset = Double.random(in: 2...30, using: &generator)
+
+        func tap(upTo limit: TimeInterval) throws {
+            while nextTapOffset <= limit {
+                if isManuallyPaused {
+                    try recording.resume(on: date(nextTapOffset))
+                } else {
+                    try recording.pause(on: date(nextTapOffset))
+                }
+                isManuallyPaused.toggle()
+                nextTapOffset += Double.random(in: 1...40, using: &generator)
+            }
+        }
+
+        while offset < duration {
+            let interval = Double.random(in: 0.3...2, using: &generator)
+            offset += interval
+            if offset >= modeEndOffset {
+                isStanding.toggle()
+                modeEndOffset = offset + (isStanding ? Double.random(in: 1...15, using: &generator) : Double.random(in: 3...40, using: &generator))
+            }
+            var speed = isStanding ? Double.random(in: 0...0.8, using: &generator) : Double.random(in: 2...4, using: &generator)
+            position += isStanding ? Double.random(in: -0.02...0.02, using: &generator) : speed * interval / 11.1
+            if Int.random(in: 0..<20, using: &generator) == 0 { speed = -1 }
+            let accuracy: CLLocationAccuracy = Int.random(in: 0..<20, using: &generator) == 0 ? 165 : 5
+            deliveryOffset = max(deliveryOffset, offset + Double.random(in: 0...1.5, using: &generator))
+            try tap(upTo: deliveryOffset)
+            try recording.process(location(steps: position, at: offset, speed: speed, accuracy: accuracy))
+        }
+        let endOffset = deliveryOffset + Double.random(in: 0...3, using: &generator)
+        try tap(upTo: endOffset)
+        try recording.end(on: date(endOffset))
+        #expect(!recording.route.isEmpty)
+        expectMatchingDistances(recording)
     }
 }

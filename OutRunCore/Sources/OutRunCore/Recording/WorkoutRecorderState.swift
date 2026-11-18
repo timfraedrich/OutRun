@@ -146,7 +146,8 @@ class WorkoutRecorderState {
         try resume(manual: true, on: date)
     }
     
-    func end(on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
+    /// - returns: The running pause to persist, if any, and the final distance of the workout.
+    func end(on date: Date) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, distance: Double) {
         try checkStatus()
         guard status.isCollectingData else { throw WorkoutRecorderError.notRecording }
         let runningPause: RawWorkoutPause? = if let manuallyPausedSince {
@@ -156,6 +157,7 @@ class WorkoutRecorderState {
         } else {
             nil
         }
+        let finalDistance = distance
         distance = .zero
         lastResumeDate = nil
         activeDurationBeforeLastPause = .zero
@@ -172,7 +174,7 @@ class WorkoutRecorderState {
         rollingDuration = .zero
         rollingSpeedSamples.removeAll()
         try transition(to: .idle)
-        return runningPause
+        return (runningPause, finalDistance)
     }
     
     func processLocation(
