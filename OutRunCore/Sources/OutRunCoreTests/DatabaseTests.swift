@@ -46,7 +46,12 @@ struct DatabaseTests {
                 try await database.addPause(sample, toWorkoutWith: identifier)
             }
         }
-        guard var resultWorkout = try await database.finalizeWorkout(with: identifier, endDate: endDate)
+        guard var resultWorkout = try await database.finalizeWorkout(
+            with: identifier,
+            endDate: endDate,
+            distance: exampleWorkout.distance,
+            energy: exampleWorkout.energy
+        )
         else { throw "Workout was incorrectly discarded" }
         resultWorkout.id = exampleWorkout.id
         resultWorkout.creationDate = exampleWorkout.creationDate
@@ -63,7 +68,12 @@ struct DatabaseTests {
         let continueDate = endDate.addingTimeInterval(37)
         _ = try await database.continueWorkout(with: exampleWorkout.id, continueDate: continueDate)
         let newEndDate = continueDate.addingTimeInterval(10)
-        guard var resultWorkout = try await database.finalizeWorkout(with: exampleWorkout.id, endDate: newEndDate)
+        guard var resultWorkout = try await database.finalizeWorkout(
+            with: exampleWorkout.id,
+            endDate: newEndDate,
+            distance: exampleWorkout.distance,
+            energy: exampleWorkout.energy
+        )
         else { throw "Workout was incorrectly discarded" }
         #expect(resultWorkout.endDate == newEndDate)
         #expect(resultWorkout.pauses.count == exampleWorkout.pauses.count + 1)

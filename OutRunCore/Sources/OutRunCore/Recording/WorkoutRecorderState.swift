@@ -27,6 +27,7 @@ import Perception
 class WorkoutRecorderState {
     
     typealias Status = WorkoutRecorderStatus
+    private typealias Step = (distance: CLLocationDistance, duration: TimeInterval)
     
     private static let minimumDistance: CLLocationDistance = 5
     private static let minimumTimeDifference: TimeInterval = 0.5
@@ -48,20 +49,22 @@ class WorkoutRecorderState {
     private var lastLocation: CLLocation?
     /// The last location added to the workout route, including locations recorded during a pause.
     private var lastRecordedLocation: CLLocation?
-    /// The last location added to the workout route while not paused, used to calculate the live metrics.
-    /// - note: This value gets reset to `nil` if the workout gets paused to not falsify the distance.
-    private var lastActiveLocation: CLLocation?
     /// The absolute altitude of the first location for which relative altitude changes were used to refine the altitude measurement.
     private var baseAltitude: Double?
     private var manuallyPausedSince: Date?
     private var automaticallyPausedSince: Date?
     private var lastPauseStateChangeDate: Date?
-    
+    /// The returned pauses that can still interrupt the step from the last recorded location to the next one.
+    private var interruptingPauses: [RawWorkoutPause] = []
+    /// The steps only excluded from the distance by the running automatic pause, added back if that pause gets discarded.
+    private var stepsDuringDiscardablePause: [Step] = []
+    private var discardablePauseStart: Date? { manuallyPausedSince == nil ? automaticallyPausedSince : nil }
+
     private(set) var route: [CLLocationCoordinate2D] = []
     
     private var rollingDistance: Double = .zero
     private var rollingDuration: TimeInterval = .zero
-    private var rollingSpeedSamples: [(addedDistance: Double, addedDuration: TimeInterval)] = []
+    private var rollingSpeedSamples: [Step] = []
     
     var activeDuration: DynamicTimeInterval {
         guard status.isCollectingData, let lastResumeDate else { return .constant(0) }
@@ -157,18 +160,23 @@ class WorkoutRecorderState {
         } else {
             nil
         }
-        let finalDistance = distance
+        let finalDistance = if runningPause == nil {
+            stepsDuringDiscardablePause.reduce(distance) { $0 + $1.distance }
+        } else {
+            distance
+        }
         distance = .zero
         lastResumeDate = nil
         activeDurationBeforeLastPause = .zero
         workoutIdentifier = nil
         lastStartDate = nil
         lastRecordedLocation = nil
-        lastActiveLocation = nil
         baseAltitude = nil
         manuallyPausedSince = nil
         automaticallyPausedSince = nil
         lastPauseStateChangeDate = nil
+        interruptingPauses.removeAll()
+        stepsDuringDiscardablePause.removeAll()
         route.removeAll()
         rollingDistance = .zero
         rollingDuration = .zero
@@ -199,30 +207,45 @@ class WorkoutRecorderState {
         var sample = RawWorkoutRouteDataSample(from: location)
         refineSample(&sample, with: altitude)
         route.append(location.coordinate)
+        if let lastRecordedLocation { recordStep(from: lastRecordedLocation, to: location) }
         lastRecordedLocation = location
-        guard case .recording = status else { return (sample, pause) }
-        let addedDistance = lastActiveLocation.map { location.distance(from: $0) } ?? .zero
-        let addedDuration = lastActiveLocation.map { $0.timestamp.distance(to: location.timestamp) } ?? .zero
-        lastActiveLocation = location
-        rollingSpeedSamples.append((addedDistance, addedDuration))
-        var newRollingDistance = rollingDistance + addedDistance
-        var newRollingDuration = rollingDuration + addedDuration
+        interruptingPauses.removeAll { $0.endDate < location.timestamp }
+        return (sample, pause)
+    }
+    
+    // MARK: Private
+    
+    /// - note: Counts the step like ``Calculation/calculateDistance(from:and:)`` does with the pauses returned so far. A running manual
+    /// pause is treated as open-ended, while steps during a running automatic pause are held back until it is kept or discarded.
+    private func recordStep(from previousLocation: CLLocation, to location: CLLocation) {
+        let isInterrupted = interruptingPauses.contains { pause in
+            pause.startDate < location.timestamp && pause.endDate >= previousLocation.timestamp
+        } || manuallyPausedSince.map { $0 < location.timestamp } == true
+        guard !isInterrupted else { return }
+        let step: Step = (location.distance(from: previousLocation), previousLocation.timestamp.distance(to: location.timestamp))
+        if let discardablePauseStart, discardablePauseStart < location.timestamp {
+            stepsDuringDiscardablePause.append(step)
+        } else {
+            addToDistance(step)
+        }
+    }
+    
+    private func addToDistance(_ step: Step) {
+        distance += step.distance
+        rollingSpeedSamples.append(step)
+        var newRollingDistance = rollingDistance + step.distance
+        var newRollingDuration = rollingDuration + step.duration
         var index = Int.zero
         while newRollingDistance > 1000, index < rollingSpeedSamples.count {
             guard let sample = rollingSpeedSamples[safeIndex: index] else { break }
-            newRollingDistance -= sample.addedDistance
-            newRollingDuration -= sample.addedDuration
+            newRollingDistance -= sample.distance
+            newRollingDuration -= sample.duration
             index += 1
         }
         if index > .zero { rollingSpeedSamples.removeFirst(index) }
         rollingDistance = newRollingDistance
         rollingDuration = newRollingDuration
-        let newDistance = distance + addedDistance
-        distance = newDistance
-        return (sample, pause)
     }
-    
-    // MARK: Private
     
     /// - note: Ends a running automatic pause once automatic pauses no longer apply to the workout type or user preferences.
     private func updateAutomaticPause(basedOn location: CLLocation) throws(WorkoutRecorderError) -> RawWorkoutPause? {
@@ -251,6 +274,7 @@ class WorkoutRecorderState {
             manuallyPausedSince = date
             if let automaticallyPausedSince {
                 supersededPause = .init(startDate: automaticallyPausedSince, endDate: date, userInitiated: false)
+                stepsDuringDiscardablePause.removeAll()
             }
         } else {
             guard automaticallyPausedSince == nil else { throw .alreadyPaused }
@@ -258,6 +282,7 @@ class WorkoutRecorderState {
         }
         logger.info("Started \(manual ? "manual" : "automatic") pause.")
         try applyPauseStateChange(on: date)
+        if let supersededPause { interruptingPauses.append(supersededPause) }
         return supersededPause
     }
     
@@ -279,13 +304,17 @@ class WorkoutRecorderState {
                 endedPause = nil
             } else if pauseDuration >= Self.minimumAutomaticPauseDuration {
                 endedPause = .init(startDate: automaticallyPausedSince, endDate: date, userInitiated: false)
+                stepsDuringDiscardablePause.removeAll()
             } else {
                 activeDurationBeforeLastPause += pauseDuration
+                stepsDuringDiscardablePause.forEach(addToDistance)
+                stepsDuringDiscardablePause.removeAll()
                 logger.info("Discarded automatic pause due to low duration.")
             }
         }
         logger.info("Ended \(manual ? "manual" : "automatic") pause.")
         try applyPauseStateChange(on: date)
+        if let endedPause { interruptingPauses.append(endedPause) }
         return endedPause
     }
     
@@ -299,7 +328,6 @@ class WorkoutRecorderState {
         }
         if status == .recording, newStatus != .recording {
             updateActiveDurationBeforeLastPause(for: date)
-            lastActiveLocation = nil
         } else if status != .recording, newStatus == .recording {
             lastResumeDate = date
         }

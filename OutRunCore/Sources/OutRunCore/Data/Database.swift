@@ -102,13 +102,15 @@ actor Database: ModelActor {
         try modelContext.save()
     }
     
-    /// Finalizes a workout currently being recorded and saves or discards it based on the recorded distance.
-    /// - returns: A `RawWorkout` representing the final recorded workout if the recorded distance is larger than zero, `nil` otherwise.
+    /// Finalizes a workout currently being recorded with its final distance and energy and saves or discards it based on that distance.
+    /// - returns: A `RawWorkout` representing the final recorded workout if the final distance is larger than zero, `nil` otherwise.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
-    func finalizeWorkout(with identifier: UUID, endDate: Date) throws -> RawWorkout? {
+    func finalizeWorkout(with identifier: UUID, endDate: Date, distance: Double, energy: Double?) throws -> RawWorkout? {
         let workout = try fetchWorkout(with: identifier)
         guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
-        if workout.distance > .zero {
+        if distance > .zero {
+            workout.distance = distance
+            workout.energy = energy
             workout.endDate = endDate
             workout.lastEditDate = .now
             try modelContext.save()

@@ -338,10 +338,12 @@ public class WorkoutRecorder {
         do {
             guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
             let date: Date = .now
-            if let pause = try state.end(on: date).pause {
+            let (pause, distance) = try state.end(on: date)
+            let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
+            if let pause {
                 try await database.addPause(pause, toWorkoutWith: identifier)
             }
-            let workout = try await database.finalizeWorkout(with: identifier, endDate: date)
+            let workout = try await database.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
             if workout == nil {
                 logger.info("Ended workout recording and discarded data.")
             } else {
