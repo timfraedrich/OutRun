@@ -87,6 +87,56 @@ struct DatabaseTests {
         #expect(resultWorkout == exampleWorkout)
     }
     
+    @Test("Finalize Workout Writes Passed Distance And Energy")
+    func finalizeWorkoutWritesPassedValues() async throws {
+        let exampleWorkout = try readExampleWorkout()
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
+        let endDate = exampleWorkout.startDate.addingTimeInterval(600)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: endDate, distance: 2500, energy: 120)
+        let resultWorkout = try #require(result)
+        #expect(resultWorkout.distance == 2500)
+        #expect(resultWorkout.energy == 120)
+        #expect(resultWorkout.endDate == endDate)
+        let storedWorkout = try #require(try await database.fetchWorkouts().first { $0.id == identifier })
+        #expect(storedWorkout.distance == 2500)
+        #expect(storedWorkout.energy == 120)
+        #expect(storedWorkout.endDate == endDate)
+    }
+
+    @Test("Finalize Workout Overwrites Energy With Nil")
+    func finalizeWorkoutOverwritesEnergyWithNil() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 1000, energy: nil)
+        let resultWorkout = try #require(result)
+        #expect(resultWorkout.energy == nil)
+        let storedWorkout = try #require(try await database.fetchWorkouts().first { $0.id == identifier })
+        #expect(storedWorkout.energy == nil)
+    }
+
+    @Test("Finalize Workout Discards On Zero Passed Distance")
+    func finalizeWorkoutDiscardsOnZeroPassedDistance() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 0, energy: 50)
+        #expect(result == nil)
+        #expect(try await database.fetchWorkouts().isEmpty)
+    }
+
+    @Test("Finalize Workout Keeps On Positive Passed Distance")
+    func finalizeWorkoutKeepsOnPositivePassedDistance() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 0, energy: nil)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 300, energy: 20)
+        let resultWorkout = try #require(result)
+        #expect(resultWorkout.distance == 300)
+        #expect(resultWorkout.energy == 20)
+        let storedWorkouts = try await database.fetchWorkouts()
+        #expect(storedWorkouts.map(\.id) == [identifier])
+        #expect(storedWorkouts.first?.distance == 300)
+    }
+
     @Test("Batch Upsert")
     func batchUpsert() async throws {
         let exampleWorkout = try readExampleWorkout()
@@ -170,7 +220,21 @@ struct DatabaseTests {
     }
 
     private static let exampleWorkoutFileName = "ExampleWorkout"
-    
+
+    private func recordUnfinishedWorkout(in database: Database, distance: Double, energy: Double?) async throws -> UUID {
+        let exampleWorkout = try readExampleWorkout()
+        let identifier = try await database.initializeWorkout(with: exampleWorkout.type, startDate: exampleWorkout.startDate).id
+        let routeSample = try #require(exampleWorkout.route.first)
+        try await database.addRouteSample(
+            routeSample,
+            toWorkoutWith: identifier,
+            updatedDistance: distance,
+            updatedEnergy: energy,
+            updatedRepetitions: nil
+        )
+        return identifier
+    }
+
     private func readExampleWorkout() throws -> RawWorkout {
         guard let url = Bundle.module.url(forResource: Self.exampleWorkoutFileName, withExtension: "json") else {
             throw "Invalid URL for example workout json file."
