@@ -127,6 +127,7 @@ class WorkoutRecorderState {
         distance = workout.distance
         lastStartDate = date
         lastResumeDate = date
+        lastLocation = nil
         route = workout.route.map(\.coordinate)
         // TODO: add restore of rollingDistance, rollingDuration and rollingSpeedSamples
         if let lastPause = workout.pauses.max(by: { $0.endDate < $1.endDate }) {
@@ -189,6 +190,7 @@ class WorkoutRecorderState {
         _ location: CLLocation?,
         with altitude: AltitudeService.AltitudeSample?
     ) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?) {
+        if let lastStartDate, let location, location.timestamp < lastStartDate { return (nil, nil) }
         lastLocation = location
         guard status.isCollectingData,
               let location,
