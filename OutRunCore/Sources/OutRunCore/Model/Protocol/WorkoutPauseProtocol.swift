@@ -29,4 +29,18 @@ public extension WorkoutPauseProtocol {
     var duration: TimeInterval {
         startDate.distance(to: endDate)
     }
+
+    /// Whether a sample recorded on the provided date was recorded during the pause.
+    /// - returns: `true` only if the date lies inside the open interval of the pause. Dates exactly at its start or end are active, so a
+    /// pause without duration contains no date.
+    func contains(_ date: Date) -> Bool {
+        startDate < date && date < endDate
+    }
+
+    /// Whether the pause prevents the step between two consecutive samples from counting towards the distance.
+    /// - returns: `true` if the open interval of the pause overlaps the open interval between `start` and `end`. A pause only touching
+    /// the step at either end does not interrupt it, and a pause without duration never does.
+    func interrupts(stepFrom start: Date, to end: Date) -> Bool {
+        startDate < endDate && startDate < end && endDate > start
+    }
 }

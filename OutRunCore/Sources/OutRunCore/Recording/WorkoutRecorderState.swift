@@ -209,7 +209,7 @@ class WorkoutRecorderState {
         route.append(location.coordinate)
         if let lastRecordedLocation { recordStep(from: lastRecordedLocation, to: location) }
         lastRecordedLocation = location
-        interruptingPauses.removeAll { $0.endDate < location.timestamp }
+        interruptingPauses.removeAll { $0.endDate <= location.timestamp }
         return (sample, pause)
     }
     
@@ -219,7 +219,7 @@ class WorkoutRecorderState {
     /// pause is treated as open-ended, while steps during a running automatic pause are held back until it is kept or discarded.
     private func recordStep(from previousLocation: CLLocation, to location: CLLocation) {
         let isInterrupted = interruptingPauses.contains { pause in
-            pause.startDate < location.timestamp && pause.endDate >= previousLocation.timestamp
+            pause.interrupts(stepFrom: previousLocation.timestamp, to: location.timestamp)
         } || manuallyPausedSince.map { $0 < location.timestamp } == true
         guard !isInterrupted else { return }
         let step: Step = (location.distance(from: previousLocation), previousLocation.timestamp.distance(to: location.timestamp))

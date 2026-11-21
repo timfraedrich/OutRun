@@ -212,50 +212,35 @@ public enum Calculation {
     
     /// Calculates the sections of samples defined by the provided pauses, where a section is a uninterrupted non-empty subsequence of
     /// samples.
-    /// - note: This function assumes that the samples are sorted in ascending order by the provided timestampKeyPath and that the pauses
-    /// are sorted by their startDate and do not overlap.
+    ///
+    /// Touching and overlapping pauses are merged and pauses without duration are ignored. A sample is paused if it lies strictly inside
+    /// a merged pause, so a sample at a date shared by two pauses is paused. A new active section starts after every pause, even if no
+    /// sample lies inside of it.
+    /// - note: This function assumes that the samples are sorted in ascending order by the provided timestampKeyPath.
     /// - returns: A CategorizedArray of the provided Sample type with Category Bool. The boolean value indicates whether the elements were
-    /// not recorded during a pause.
+    /// **not** recorded during a pause (whether they are active).
     public static func calculateSectionedSamples<Sample>(
         from samples: [Sample],
         timestampKeyPath: KeyPath<Sample, Date>,
         pauses: [any WorkoutPauseProtocol]
     ) -> SectionedSamples<Sample> {
         guard !samples.isEmpty else { return [] }
-        guard !pauses.isEmpty else { return [(true, samples)] }
+        let pauseIntervals = calculateMergedPauseIntervals(from: pauses.filter { $0.duration > 0 })
+        guard !pauseIntervals.isEmpty else { return [(true, samples)] }
         var sectionedSamples: CategorizedArray<Bool, Sample> = []
         var pauseIndex = 0
-        var pause: any WorkoutPauseProtocol { pauses[pauseIndex] }
-        sampleIteration: for (sampleIndex, sample) in samples.enumerated() {
+        for sample in samples {
             let timestamp = sample[keyPath: timestampKeyPath]
             var passedPause = false
-            while pause.endDate < timestamp {
+            while pauseIndex < pauseIntervals.count, pauseIntervals[pauseIndex].end <= timestamp {
                 passedPause = true
-                let nextPauseIndex = pauses[pauseIndex...].index(after: pauseIndex)
-                if pauses.indices.contains(nextPauseIndex) {
-                    pauseIndex = nextPauseIndex
-                } else {
-                    // In this case we know there are no more pauses coming after the current sample.
-                    // We can add the remaining samples as their own section at the end.
-                    sectionedSamples.append((true, Array(samples[sampleIndex...])))
-                    break sampleIteration
-                }
+                pauseIndex += 1
             }
-            switch timestamp {
-            case ...pause.startDate:
-                if !passedPause, sectionedSamples.last?.category == true {
-                    sectionedSamples[sectionedSamples.count - 1].elements.append(sample)
-                } else {
-                    sectionedSamples.append((true, [sample]))
-                }
-            case pause.startDate...pause.endDate:
-                if sectionedSamples.last?.category == false {
-                    sectionedSamples[sectionedSamples.count - 1].elements.append(sample)
-                } else {
-                    sectionedSamples.append((false, [sample]))
-                }
-            default:
-                fatalError("This case should not be reachable")
+            let active = pauseIndex == pauseIntervals.count || timestamp <= pauseIntervals[pauseIndex].start
+            if sectionedSamples.last?.category == active, !(active && passedPause) {
+                sectionedSamples[sectionedSamples.count - 1].elements.append(sample)
+            } else {
+                sectionedSamples.append((active, [sample]))
             }
         }
         return sectionedSamples
@@ -309,8 +294,7 @@ public enum Calculation {
     public static func calculateDistance(from route: [any WorkoutRouteDataSampleProtocol], and pauses: [any WorkoutPauseProtocol]) -> Double? {
         guard !route.isEmpty else { return nil }
         let sortedRoute = route.sorted(using: KeyPathComparator(\.timestamp))
-        let sortedPauses = pauses.sorted(using: KeyPathComparator(\.startDate))
-        let sectionedRoute = calculateSectionedSamples(from: sortedRoute, timestampKeyPath: \.timestamp, pauses: sortedPauses)
+        let sectionedRoute = calculateSectionedSamples(from: sortedRoute, timestampKeyPath: \.timestamp, pauses: pauses)
         var distance = 0.0
         for (active, samples) in sectionedRoute where active {
             var lastLocation: CLLocation?
@@ -326,7 +310,7 @@ public enum Calculation {
     /// Calculates the cumulative active distance and active duration at every route sample of the workout, sorted by timestamp.
     ///
     /// Only samples with `startDate <= timestamp < endDate` are used, without an upper bound if `endDate` is `nil` (still recording).
-    /// Pauses are clamped to the workout bounds, pauses outside of them or ending before they start are ignored and overlapping pauses
+    /// Pauses are clamped to the workout bounds, pauses outside of them or without positive duration are ignored and overlapping pauses
     /// are merged. Distance starts at `0` for the first sample and is counted like in ``calculateDistance(from:and:)``: only between
     /// consecutive samples of the same active section. The active duration is the time since `startDate` minus the merged pause time
     /// before the sample, so it stays frozen while paused.
@@ -341,7 +325,7 @@ public enum Calculation {
             .sorted(using: KeyPathComparator(\.timestamp))
         guard !sortedRoute.isEmpty else { return [] }
         let clampedPauses: [any WorkoutPauseProtocol] = pauses.compactMap { pause in
-            guard pause.startDate <= pause.endDate, pause.endDate > startDate, endDate.map({ pause.startDate < $0 }) != false
+            guard pause.duration > 0, pause.endDate > startDate, endDate.map({ pause.startDate < $0 }) != false
             else { return nil }
             return RawWorkoutPause(
                 startDate: max(pause.startDate, startDate),
@@ -350,10 +334,7 @@ public enum Calculation {
             )
         }
         let pauseIntervals = calculateMergedPauseIntervals(from: clampedPauses)
-        let sectioningPauses: [any WorkoutPauseProtocol] = pauseIntervals.map {
-            RawWorkoutPause(startDate: $0.start, endDate: $0.end, userInitiated: false)
-        }
-        let sectionedRoute = calculateSectionedSamples(from: sortedRoute, timestampKeyPath: \.timestamp, pauses: sectioningPauses)
+        let sectionedRoute = calculateSectionedSamples(from: sortedRoute, timestampKeyPath: \.timestamp, pauses: clampedPauses)
         var progress = [WorkoutProgress]()
         progress.reserveCapacity(sortedRoute.count)
         var distance = 0.0
