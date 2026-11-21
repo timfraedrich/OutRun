@@ -43,7 +43,7 @@ struct DatabaseTests {
                     updatedRepetitions: exampleWorkout.repetitions
                 )
             } else if let sample = sample as? RawWorkoutPause {
-                try await database.addPause(sample, toWorkoutWith: identifier)
+                try await database.updatePauses(ofWorkoutWith: identifier, endedPause: sample, runningPause: nil)
             }
         }
         guard var resultWorkout = try await database.finalizeWorkout(
@@ -209,17 +209,119 @@ struct DatabaseTests {
             updatedRepetitions: nil
         )
         let pause = RawWorkoutPause(startDate: recordingStart, endDate: recordingStart.addingTimeInterval(1), userInitiated: true)
-        try await database.addPause(pause, toWorkoutWith: recordingWorkout.id)
-        try await database.recoverUnfinishedWorkout(recoveryDate: .now.addingTimeInterval(5))
+        try await database.updatePauses(ofWorkoutWith: recordingWorkout.id, endedPause: pause, runningPause: nil)
         let deleted = try await database.deleteOrphanedWorkoutChildren()
         #expect(deleted.map(\.deleted) == [exampleWorkout.route.count, 0, exampleWorkout.pauses.count, 0, 0])
         let remaining = try await database.countOrphanedWorkoutChildren()
         #expect(remaining.map(\.orphaned) == [0, 0, 0, 0, 0])
-        #expect(remaining.map(\.total) == [exampleWorkout.route.count + 1, 0, exampleWorkout.pauses.count + 2, 0, 0])
+        #expect(remaining.map(\.total) == [exampleWorkout.route.count + 1, 0, exampleWorkout.pauses.count + 1, 0, 0])
         #expect(try await database.deleteOrphanedWorkoutChildren().map(\.deleted) == [0, 0, 0, 0, 0])
     }
 
+    @Test("Updating The Pauses Of A Recorded Workout Stores The Ended And The Running Pause")
+    func updatePausesStoresEndedAndRunningPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+
+        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: nil, runningPause: .init(startDate: start, userInitiated: false))
+        var stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == start)
+        #expect(stored.runningPauseUserInitiated == false)
+        #expect(stored.pauses.isEmpty)
+
+        let automaticPause = RawWorkoutPause(startDate: start, endDate: start.addingTimeInterval(10), userInitiated: false)
+        try await database.updatePauses(
+            ofWorkoutWith: identifier,
+            endedPause: automaticPause,
+            runningPause: .init(startDate: automaticPause.endDate, userInitiated: true)
+        )
+        stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == automaticPause.endDate)
+        #expect(stored.runningPauseUserInitiated == true)
+        #expect(stored.pauses.count == 1)
+
+        let manualPause = RawWorkoutPause(startDate: automaticPause.endDate, endDate: start.addingTimeInterval(30), userInitiated: true)
+        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: manualPause, runningPause: nil)
+        stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == nil)
+        #expect(stored.runningPauseUserInitiated == nil)
+        #expect(stored.pauses.count == 2)
+    }
+
+    @Test("Recovering A Workout Returns Its Running Pause Without Inserting A Pause", arguments: [true, false])
+    func recoveryReturnsStoredRunningPause(userInitiated: Bool) async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let runningPause = RunningPause(startDate: Date(timeIntervalSinceReferenceDate: 1_000), userInitiated: userInitiated)
+        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: nil, runningPause: runningPause)
+        let recovered = try #require(try await database.recoverUnfinishedWorkout())
+        #expect(recovered.workout.id == identifier)
+        #expect(recovered.runningPause == runningPause)
+        #expect(recovered.workout.pauses.isEmpty)
+        #expect(try storedWorkout(with: identifier, in: database).pauses.isEmpty)
+    }
+
+    @Test("Recovering A Workout Without A Running Pause Continues With An Automatic Pause From Its Last Edit Date")
+    func recoveryWithoutRunningPauseStartsAutomaticPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let lastEditDate = try storedWorkout(with: identifier, in: database).lastEditDate
+        let recovered = try #require(try await database.recoverUnfinishedWorkout())
+        #expect(recovered.runningPause == RunningPause(startDate: lastEditDate, userInitiated: false))
+        #expect(recovered.workout.pauses.isEmpty)
+        #expect(try storedWorkout(with: identifier, in: database).pauses.isEmpty)
+    }
+
+    @Test("Recovering A Workout Without A Running Pause Stores The Automatic Pause It Continues With")
+    func recoveryStoresAutomaticPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let recovered = try #require(try await database.recoverUnfinishedWorkout())
+        let stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == recovered.runningPause.startDate)
+        #expect(stored.runningPauseUserInitiated == false)
+    }
+
+    @Test("Recovering A Workout Again Keeps The Automatic Pause Of The First Recovery After A Sample Was Added")
+    func repeatedRecoveryKeepsFirstAutomaticPause() async throws {
+        let exampleWorkout = try readExampleWorkout()
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let firstRecovery = try #require(try await database.recoverUnfinishedWorkout())
+        let routeSample = try #require(exampleWorkout.route.dropFirst().first)
+        try await database.addRouteSample(routeSample, toWorkoutWith: identifier, updatedDistance: 1000, updatedEnergy: nil, updatedRepetitions: nil)
+        #expect(try storedWorkout(with: identifier, in: database).lastEditDate > firstRecovery.runningPause.startDate)
+        let secondRecovery = try #require(try await database.recoverUnfinishedWorkout())
+        #expect(secondRecovery.runningPause == firstRecovery.runningPause)
+    }
+
+    @Test("Recovering Returns Nothing Without An Unfinished Workout")
+    func recoveryWithoutUnfinishedWorkout() async throws {
+        let exampleWorkout = try readExampleWorkout()
+        let database = try await Database(isStoredInMemoryOnly: true)
+        try await database.insert(exampleWorkout)
+        #expect(try await database.recoverUnfinishedWorkout() == nil)
+    }
+
+    @Test("Finalizing A Workout Clears Its Running Pause")
+    func finalizeWorkoutClearsRunningPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: nil, runningPause: .init(startDate: start, userInitiated: true))
+        _ = try await database.finalizeWorkout(with: identifier, endDate: start.addingTimeInterval(60), distance: 1000, energy: nil)
+        let stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == nil)
+        #expect(stored.runningPauseUserInitiated == nil)
+    }
+
     private static let exampleWorkoutFileName = "ExampleWorkout"
+
+    private func storedWorkout(with identifier: UUID, in database: Database) throws -> Workout {
+        let context = ModelContext(database.modelContainer)
+        return try #require(context.fetch(FetchDescriptor<Workout>(predicate: #Predicate { $0.id == identifier })).first)
+    }
 
     private func recordUnfinishedWorkout(in database: Database, distance: Double, energy: Double?) async throws -> UUID {
         let exampleWorkout = try readExampleWorkout()

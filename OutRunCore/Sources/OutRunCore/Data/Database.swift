@@ -135,6 +135,21 @@ actor Database: ModelActor {
         try modelContext.save()
         return RawWorkout(workout: workout)
     }
+
+    /// Stores the pause that ended and the pause running now of a workout currently being recorded in one save.
+    /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
+    func updatePauses(ofWorkoutWith identifier: UUID, endedPause: RawWorkoutPause?, runningPause: RunningPause?) throws {
+        if let endedPause { try addPause(endedPause, toWorkoutWith: identifier) }
+    }
+
+    /// Fetches an unfinished workout to recover the recording process after termination.
+    /// - returns: The unfinished workout and the pause that was running when the recording process was terminated. Without a stored
+    /// running pause, an automatic pause from the `lastEditDate` is stored and returned, since nothing was recorded after it. `nil` if
+    /// there is no workout to recover.
+    func recoverUnfinishedWorkout() throws -> (workout: RawWorkout, runningPause: RunningPause)? {
+        guard let workout = try recoverUnfinishedWorkout(recoveryDate: .now) else { return nil }
+        return (workout, .init(startDate: workout.lastEditDate, userInitiated: false))
+    }
     
     /// Changes the workout type and updates the energy value of a workout currently being recorded.
     /// - returns: The workout whose type was changed.
