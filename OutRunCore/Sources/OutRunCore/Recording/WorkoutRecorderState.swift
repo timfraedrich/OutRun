@@ -292,6 +292,7 @@ class WorkoutRecorderState {
     private func resume(manual: Bool, on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
         try checkStatus()
         guard status.isCollectingData else { throw .notRecording }
+        let date = max(date, lastPauseStateChangeDate ?? date)
         var endedPause: RawWorkoutPause? = nil
         if manual {
             guard let manuallyPausedSince else { throw .notPaused }
