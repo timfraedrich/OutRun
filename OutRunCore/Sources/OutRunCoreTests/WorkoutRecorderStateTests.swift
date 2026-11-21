@@ -282,7 +282,7 @@ struct WorkoutRecorderStateTests {
                 lastPauseStateChangeDate = pauseStart
             } else if previousStatus == .paused(manual: false), state.status == .recording {
                 runningPauseStart = nil
-                lastPauseStateChangeDate = location.timestamp
+                lastPauseStateChangeDate = max(location.timestamp, lastPauseStateChangeDate)
             }
             check(state.distance, against: expectedDistance, at: "location at \(offset(of: location.timestamp)) s")
             return result
@@ -296,9 +296,10 @@ struct WorkoutRecorderStateTests {
         }
 
         func resume(on date: Date) throws {
+            let resumeDate = max(date, lastPauseStateChangeDate)
             if let pause = try state.resume(on: date) { pauses.append(pause) }
-            runningPauseStart = state.status == .paused(manual: false) ? date : nil
-            lastPauseStateChangeDate = date
+            runningPauseStart = state.status == .paused(manual: false) ? resumeDate : nil
+            lastPauseStateChangeDate = resumeDate
         }
 
         @discardableResult
@@ -434,6 +435,36 @@ struct WorkoutRecorderStateTests {
         #expect(state.activeDuration.timeInterval(for: date(20)) == 3)
         let pause = try state.end(on: date(20)).pause
         #expect(pause?.startDate == date(10))
+    }
+
+    @Test("An automatic pause ended by a delayed location does not end before the manual resume it continued from")
+    func delayedLocationDoesNotEndPauseBeforeResume() throws {
+        let state = try makeState(pauseAutomatically: true)
+        try run(state, from: 0, at: 1, count: 2)
+        _ = try state.processLocation(location(steps: 2, at: 3, speed: 0), with: nil)
+        _ = try state.pause(on: date(5))
+        _ = try state.resume(on: date(20))
+        #expect(state.status == .paused(manual: false))
+        #expect(try state.processLocation(location(steps: 3, at: 19, speed: 3), with: nil).pause == nil)
+        #expect(state.status == .recording)
+        #expect(state.activeDuration.timeInterval(for: date(30)) == 13)
+        _ = try state.processLocation(location(steps: 3, at: 19.5, speed: 0), with: nil)
+        #expect(state.status == .paused(manual: false))
+        #expect(state.activeDuration.timeInterval(for: date(30)) == 3)
+        let pause = try state.end(on: date(30)).pause
+        #expect(pause?.startDate == date(20))
+    }
+
+    @Test("A manual resume dated before the start of its pause ends it without duration")
+    func manualResumeBeforePauseStart() throws {
+        let state = try makeState()
+        try run(state, from: 0, at: 1, count: 2)
+        _ = try state.pause(on: date(10))
+        let pause = try state.resume(on: date(8))
+        #expect(pause?.startDate == date(10))
+        #expect(pause?.endDate == date(10))
+        #expect(state.status == .recording)
+        #expect(state.activeDuration.timeInterval(for: date(20)) == 20)
     }
 
     @Test("Recording continues after a GPS outage")
