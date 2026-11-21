@@ -816,6 +816,28 @@ struct WorkoutRecorderStateTests {
         expectMatchingDistances(recording)
     }
 
+    @Test("A location timestamped before the start does not drive the live speed")
+    func locationBeforeStartDoesNotDriveSpeed() throws {
+        let recording = try makeRecording()
+        try recording.process(location(steps: 0, at: -1, speed: 3))
+        #expect(recording.state.speedMeasurement.converted(to: .metersPerSecond).value == .zero)
+        try recording.process(location(steps: 1, at: 1, speed: 2))
+        #expect(recording.state.speedMeasurement.converted(to: .metersPerSecond).value == 2)
+    }
+
+    @Test("A location received before the recording was started does not drive the live speed")
+    func locationReceivedWhileIdleDoesNotDriveSpeed() throws {
+        let state = try makeState(locationBeforeStart: location(steps: 0, at: -1, speed: 3))
+        #expect(state.speedMeasurement.converted(to: .metersPerSecond).value == .zero)
+    }
+
+    @Test("A late location timestamped during the interruption of a continued workout does not drive the live speed")
+    func lateLocationDuringInterruptionDoesNotDriveSpeed() throws {
+        let recording = try makeContinuedRecording(interruptedByUser: true, continueOffset: 20)
+        try recording.process(location(steps: 5, at: 19.5, speed: 3))
+        #expect(recording.state.speedMeasurement.converted(to: .metersPerSecond).value == .zero)
+    }
+
     @Test("A location timestamped exactly at the start is recorded and counts towards the distance")
     func locationAtStartCounts() throws {
         let recording = try makeRecording()
