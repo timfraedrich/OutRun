@@ -119,7 +119,12 @@ class WorkoutRecorderState {
         workoutType = type
     }
     
-    func startOrContinue(_ workout: RawWorkout, on date: Date) throws(WorkoutRecorderError) {
+    /// The pause currently running, which needs to be persisted to restore it if the recording process is terminated.
+    var runningPause: RunningPause? { nil }
+
+    /// - parameter runningPause: The pause that was running when the recording process of a recovered workout was terminated. The recording
+    /// continues paused from its start date and the distance is recalculated from the route and pauses of the workout.
+    func startOrContinue(_ workout: RawWorkout, on date: Date, runningPause: RunningPause? = nil) throws(WorkoutRecorderError) {
         try checkStatus()
         guard case .idle = status else { throw .alreadyRecording }
         workoutIdentifier = workout.id
