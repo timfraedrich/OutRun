@@ -26,12 +26,12 @@ enum ModelSchemaV2_0_0: VersionedSchema {
     static let versionIdentifier = Schema.Version(2, 0, 0)
     static let models: [any PersistentModel.Type] = [
         User.self,
-        Workout.self,
-        WorkoutRouteDataSample.self,
-        WorkoutHeartRateDataSample.self,
-        WorkoutPause.self,
-        WorkoutEvent.self,
-        SyncServiceMapping.self,
+        ModelSchemaV2_0_1.Workout.self,
+        ModelSchemaV2_0_1.WorkoutRouteDataSample.self,
+        ModelSchemaV2_0_1.WorkoutHeartRateDataSample.self,
+        ModelSchemaV2_0_1.WorkoutPause.self,
+        ModelSchemaV2_0_1.WorkoutEvent.self,
+        ModelSchemaV2_0_1.SyncServiceMapping.self,
         SyncServiceState.self,
     ]
 

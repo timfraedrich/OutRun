@@ -37,6 +37,11 @@ public class Workout: WorkoutProtocol {
     public var creationDate: Date
     public var lastEditDate: Date
     @Attribute(.preserveValueOnDeletion) public private(set) var rawSource: WorkoutSource.RawValue
+    /// The start of the pause running while the workout is recorded, kept to restore it if the recording process is terminated.
+    public var runningPauseStartDate: Date?
+    /// Whether the pause running while the workout is recorded was user initiated (rather than automatic). This property is kept to restore
+    /// it if the recording process is terminated.
+    public var runningPauseUserInitiated: Bool?
     
     @Relationship(deleteRule: .cascade, inverse: \WorkoutRouteDataSample.workout) public var route: [WorkoutRouteDataSample] = []
     @Relationship(deleteRule: .cascade, inverse: \WorkoutHeartRateDataSample.workout) public var heartRates: [WorkoutHeartRateDataSample] = []

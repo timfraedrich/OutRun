@@ -16,4 +16,4 @@
 // along with this program. If not, see https://www.gnu.org/licenses/.
 //
 
-typealias ModelSchema = ModelSchemaV2_0_1
+typealias ModelSchema = ModelSchemaV2_1_0
