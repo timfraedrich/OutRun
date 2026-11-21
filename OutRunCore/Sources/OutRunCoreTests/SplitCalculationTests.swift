@@ -274,7 +274,10 @@ struct SplitCalculationTests {
     func progressClampsPauseBeforeStart() {
         let route = [sample(0, step: 0), sample(5, step: 1), sample(10, step: 2), sample(20, step: 3), sample(30, step: 5)]
         let result = Calculation.calculateProgress(from: route, pauses: [pause(-30, 10)], startDate: start, endDate: nil)
-        expectProgress(result, progress((0, 0), (0, 0), (0, 0), (0, 10), (distance(fromStep: 3, toStep: 5), 20)))
+        expectProgress(
+            result,
+            progress((0, 0), (0, 0), (0, 0), (distance(fromStep: 2, toStep: 3), 10), (distance(alongSteps: 2, 3, 5), 20))
+        )
     }
 
     @Test("Pause Ending After End Date Is Clamped To End Date")
@@ -318,7 +321,7 @@ struct SplitCalculationTests {
         ))
     }
 
-    @Test("Sample At Pause Start Is Active And Sample At Pause End Is Paused")
+    @Test("Sample At Pause Start Is Active And Sample At Pause End Is Active")
     func progressAtPauseBoundaries() {
         let route = [
             sample(0, step: 0),
@@ -337,7 +340,21 @@ struct SplitCalculationTests {
             (beforePause, 20),
             (beforePause, 20),
             (beforePause, 20),
-            (beforePause, 30)
+            (beforePause + distance(fromStep: 5, toStep: 7), 30)
+        ))
+        #expect(isClose(Calculation.calculateDistance(from: route, and: pauses), result.last?.distance ?? -1))
+    }
+
+    @Test("Pauses Without Duration Do Not Interrupt Any Step")
+    func progressWithZeroLengthPauses() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2), sample(30, step: 3)]
+        let pauses = [pause(10, 10), pause(25, 25)]
+        let result = Calculation.calculateProgress(from: route, pauses: pauses, startDate: start, endDate: nil)
+        expectProgress(result, progress(
+            (0, 0),
+            (distance(fromStep: 0, toStep: 1), 10),
+            (distance(alongSteps: 0, 1, 2), 20),
+            (distance(alongSteps: 0, 1, 2, 3), 30)
         ))
         #expect(isClose(Calculation.calculateDistance(from: route, and: pauses), result.last?.distance ?? -1))
     }
@@ -370,6 +387,30 @@ struct SplitCalculationTests {
         #expect(result.count == inBoundsRoute.count)
         #expect(isClose(result.first?.distance, 0))
         #expect(isClose(total, result.last?.distance ?? -1), "\(String(describing: total)) is not \(String(describing: result.last))")
+    }
+
+    // MARK: calculateDistance
+
+    @Test("Step From The Location Ending A Pause Counts Towards The Distance")
+    func distanceCountsStepFromPauseEnd() {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(20, step: 2), sample(40, step: 5), sample(50, step: 7)]
+        let result = Calculation.calculateDistance(from: route, and: [pause(20, 40)])
+        #expect(isClose(result, distance(alongSteps: 0, 1, 2) + distance(fromStep: 5, toStep: 7)), "\(String(describing: result))")
+    }
+
+    @Test("Only The Step Across A Pause Is Excluded From The Distance", arguments: [(15.0, 25.0), (10, 30)])
+    func distanceExcludesStepAcrossPause(pauseStart: TimeInterval, pauseEnd: TimeInterval) {
+        let route = [sample(0, step: 0), sample(10, step: 1), sample(30, step: 4), sample(40, step: 5)]
+        let result = Calculation.calculateDistance(from: route, and: [pause(pauseStart, pauseEnd)])
+        let expected = distance(fromStep: 0, toStep: 1) + distance(fromStep: 4, toStep: 5)
+        #expect(isClose(result, expected), "\(String(describing: result)) is not \(expected)")
+    }
+
+    @Test("Sample At The End Of One Pause But Inside An Overlapping Pause Is Paused")
+    func distanceWithSampleAtEndOfOverlappedPause() {
+        let route = [sample(0, step: 0), sample(20, step: 1), sample(30, step: 2), sample(45, step: 3), sample(50, step: 4)]
+        let result = Calculation.calculateDistance(from: route, and: [pause(25, 45), pause(10, 30)])
+        #expect(isClose(result, distance(fromStep: 3, toStep: 4)), "\(String(describing: result))")
     }
 
     // MARK: calculateActiveDuration

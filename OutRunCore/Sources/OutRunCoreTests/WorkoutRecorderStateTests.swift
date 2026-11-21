@@ -208,6 +208,18 @@ struct WorkoutRecorderStateTests {
         }
     }
 
+    private func distance(alongSteps steps: Double...) -> CLLocationDistance {
+        zip(steps, steps.dropFirst()).reduce(0) { $0 + location(steps: $1.0, at: 0).distance(from: location(steps: $1.1, at: 0)) }
+    }
+
+    private func expectDistance(_ distance: Double, _ expectedDistance: Double, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(
+            abs(distance - expectedDistance) <= 1e-6 * max(1, expectedDistance),
+            "\(distance) m instead of \(expectedDistance) m",
+            sourceLocation: sourceLocation
+        )
+    }
+
     private func expectMatchingDistances(_ recording: DistanceRecording, sourceLocation: SourceLocation = #_sourceLocation) {
         let mismatches = recording.mismatches
         #expect(
@@ -506,8 +518,8 @@ struct WorkoutRecorderStateTests {
         expectMatchingDistances(recording)
     }
 
-    @Test("The location ending an automatic pause does not count towards the distance")
-    func locationEndingAutomaticPauseDoesNotCount() throws {
+    @Test("The step from the location ending an automatic pause counts towards the distance")
+    func stepFromLocationEndingAutomaticPauseCounts() throws {
         let recording = try makeRecording(pauseAutomatically: true)
         try run(recording, from: 0, at: 1, count: 3)
         #expect(try recording.process(location(steps: 2, at: 4, speed: 0)).sample == nil)
@@ -518,8 +530,11 @@ struct WorkoutRecorderStateTests {
         #expect(try recording.process(location(steps: 3, at: 10, speed: 3)).sample != nil)
         #expect(recording.state.status == .recording)
         #expect(recording.pauses.count == 1)
+        #expect(recording.pauses.first?.endDate == date(10))
         try run(recording, from: 4, at: 11, count: 3)
-        try recording.end(on: date(14))
+        let expectedDistance = distance(alongSteps: 0, 1, 2) + distance(alongSteps: 3, 4, 5, 6)
+        expectDistance(recording.state.distance, expectedDistance)
+        expectDistance(try recording.end(on: date(14)), expectedDistance)
         expectMatchingDistances(recording)
     }
 
@@ -605,6 +620,70 @@ struct WorkoutRecorderStateTests {
         #expect(try recording.process(location(steps: 3, at: 9.8, speed: 3)).sample != nil)
         try run(recording, from: 4, at: 11, count: 3)
         try recording.end(on: date(14))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A location timestamped exactly at a manual pause counts towards the distance", arguments: [false, true])
+    func locationAtManualPauseCounts(processedAfterPause: Bool) throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        if processedAfterPause { try recording.pause(on: date(4)) }
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 3)).sample != nil)
+        if !processedAfterPause { try recording.pause(on: date(4)) }
+        try recording.resume(on: date(10))
+        try run(recording, from: 4, at: 11, count: 3)
+        let expectedDistance = distance(alongSteps: 0, 1, 2, 3) + distance(alongSteps: 4, 5, 6)
+        expectDistance(recording.state.distance, expectedDistance)
+        expectDistance(try recording.end(on: date(14)), expectedDistance)
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "The step from a location timestamped exactly at a manual resume counts towards the distance",
+        arguments: [false, true]
+    )
+    func stepFromLocationAtManualResumeCounts(processedAfterResume: Bool) throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.pause(on: date(3.5))
+        if processedAfterResume { try recording.resume(on: date(10)) }
+        #expect(try recording.process(location(steps: 3, at: 10, speed: 3)).sample != nil)
+        if !processedAfterResume { try recording.resume(on: date(10)) }
+        try run(recording, from: 4, at: 11, count: 3)
+        let expectedDistance = distance(alongSteps: 0, 1, 2) + distance(alongSteps: 3, 4, 5, 6)
+        expectDistance(recording.state.distance, expectedDistance)
+        expectDistance(try recording.end(on: date(14)), expectedDistance)
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A manual pause without duration at the timestamp of a location does not interrupt the distance")
+    func zeroLengthManualPauseAtLocation() throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.pause(on: date(4))
+        try recording.resume(on: date(4))
+        #expect(try recording.process(location(steps: 3, at: 4, speed: 3)).sample != nil)
+        try run(recording, from: 4, at: 5, count: 3)
+        let expectedDistance = distance(alongSteps: 0, 1, 2, 3, 4, 5, 6)
+        expectDistance(recording.state.distance, expectedDistance)
+        expectDistance(try recording.end(on: date(8)), expectedDistance)
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A manual pause without duration between two locations does not interrupt the distance")
+    func zeroLengthManualPauseBetweenLocations() throws {
+        let recording = try makeRecording()
+        try run(recording, from: 0, at: 1, count: 3)
+        try recording.pause(on: date(3.5))
+        try recording.resume(on: date(3.5))
+        try run(recording, from: 3, at: 4, count: 4)
+        let expectedDistance = distance(alongSteps: 0, 1, 2, 3, 4, 5, 6)
+        expectDistance(recording.state.distance, expectedDistance)
+        expectDistance(try recording.end(on: date(8)), expectedDistance)
         #expect(recording.pauses.count == 1)
         expectMatchingDistances(recording)
     }
