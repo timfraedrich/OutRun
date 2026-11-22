@@ -120,7 +120,15 @@ class WorkoutRecorderState {
     }
     
     /// The pause currently running, which needs to be persisted to restore it if the recording process is terminated.
-    var runningPause: RunningPause? { nil }
+    var runningPause: RunningPause? {
+        if let manuallyPausedSince {
+            .init(startDate: manuallyPausedSince, userInitiated: true)
+        } else if let automaticallyPausedSince {
+            .init(startDate: automaticallyPausedSince, userInitiated: false)
+        } else {
+            nil
+        }
+    }
 
     /// - parameter runningPause: The pause that was running when the recording process of a recovered workout was terminated. The recording
     /// continues paused from its start date and the distance is recalculated from the route and pauses of the workout.
@@ -144,7 +152,24 @@ class WorkoutRecorderState {
             activeDurationBeforeLastPause = lastActiveDuration
         }
         lastPauseStateChangeDate = date
-        try transition(to: .recording)
+        guard let runningPause else { try transition(to: .recording); return }
+        let openEndedPause = RawWorkoutPause(
+            startDate: runningPause.startDate,
+            endDate: .distantFuture,
+            userInitiated: runningPause.userInitiated
+        )
+        distance = Calculation.calculateDistance(from: workout.route, and: workout.pauses + [openEndedPause]) ?? .zero
+        activeDurationBeforeLastPause = Calculation.calculateActiveDuration(
+            startDate: workout.startDate,
+            endDate: runningPause.startDate,
+            pauses: workout.pauses
+        ) ?? .zero
+        if runningPause.userInitiated {
+            manuallyPausedSince = runningPause.startDate
+        } else {
+            automaticallyPausedSince = runningPause.startDate
+        }
+        try transition(to: .paused(manual: runningPause.userInitiated))
     }
     
     func pause(on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {

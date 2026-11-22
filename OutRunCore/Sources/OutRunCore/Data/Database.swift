@@ -92,16 +92,6 @@ actor Database: ModelActor {
         try modelContext.save()
     }
     
-    /// Adds a pause to a workout currently being recorded.
-    /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
-    func addPause(_ pause: RawWorkoutPause, toWorkoutWith identifier: UUID) throws {
-        let workout = try fetchWorkout(with: identifier)
-        guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
-        modelContext.insert(WorkoutPause(from: pause, attachTo: workout))
-        workout.lastEditDate = .now
-        try modelContext.save()
-    }
-    
     /// Finalizes a workout currently being recorded with its final distance and energy and saves or discards it based on that distance.
     /// - returns: A `RawWorkout` representing the final recorded workout if the final distance is larger than zero, `nil` otherwise.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
@@ -112,6 +102,8 @@ actor Database: ModelActor {
             workout.distance = distance
             workout.energy = energy
             workout.endDate = endDate
+            workout.runningPauseStartDate = nil
+            workout.runningPauseUserInitiated = nil
             workout.lastEditDate = .now
             try modelContext.save()
             return RawWorkout(workout: workout)
@@ -122,33 +114,38 @@ actor Database: ModelActor {
         }
     }
     
-    /// Tries to fetch an unfinished workout to recover the recording process after termination.
-    /// - returns: An unfinished `RawWorkout` representing the current state in the database with a pause inserted from the `lastEditDate`
-    /// to the `recoveryDate` provided.
-    /// - throws: Throws if the fetching process or saving the workout after inserting the pause fails. The method will **not** throw if
-    /// there is no workout to recover.
-    @discardableResult
-    func recoverUnfinishedWorkout(recoveryDate: Date) throws -> RawWorkout? {
-        let descriptor = FetchDescriptor<Workout>(predicate: #Predicate { $0.endDate == nil })
-        guard let workout = try modelContext.fetch(descriptor).first else { return nil }
-        modelContext.insert(WorkoutPause(startDate: workout.lastEditDate, endDate: recoveryDate, userInitiated: false, workout: workout))
-        try modelContext.save()
-        return RawWorkout(workout: workout)
-    }
-
     /// Stores the pause that ended and the pause running now of a workout currently being recorded in one save.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
     func updatePauses(ofWorkoutWith identifier: UUID, endedPause: RawWorkoutPause?, runningPause: RunningPause?) throws {
-        if let endedPause { try addPause(endedPause, toWorkoutWith: identifier) }
+        let workout = try fetchWorkout(with: identifier)
+        guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
+        if let endedPause { modelContext.insert(WorkoutPause(from: endedPause, attachTo: workout)) }
+        workout.runningPauseStartDate = runningPause?.startDate
+        workout.runningPauseUserInitiated = runningPause?.userInitiated
+        workout.lastEditDate = .now
+        try modelContext.save()
     }
 
     /// Fetches an unfinished workout to recover the recording process after termination.
     /// - returns: The unfinished workout and the pause that was running when the recording process was terminated. Without a stored
     /// running pause, an automatic pause from the `lastEditDate` is stored and returned, since nothing was recorded after it. `nil` if
     /// there is no workout to recover.
+    /// - throws: Throws if fetching the workout or storing the automatic pause fails. The method will **not** throw if there is no
+    /// workout to recover.
+    /// - note: A stored running pause without `runningPauseUserInitiated` is treated as automatic.
     func recoverUnfinishedWorkout() throws -> (workout: RawWorkout, runningPause: RunningPause)? {
-        guard let workout = try recoverUnfinishedWorkout(recoveryDate: .now) else { return nil }
-        return (workout, .init(startDate: workout.lastEditDate, userInitiated: false))
+        let descriptor = FetchDescriptor<Workout>(predicate: #Predicate { $0.endDate == nil })
+        guard let workout = try modelContext.fetch(descriptor).first else { return nil }
+        let runningPause: RunningPause
+        if let startDate = workout.runningPauseStartDate {
+            runningPause = .init(startDate: startDate, userInitiated: workout.runningPauseUserInitiated ?? false)
+        } else {
+            runningPause = .init(startDate: workout.lastEditDate, userInitiated: false)
+            workout.runningPauseStartDate = runningPause.startDate
+            workout.runningPauseUserInitiated = runningPause.userInitiated
+            try modelContext.save()
+        }
+        return (RawWorkout(workout: workout), runningPause)
     }
     
     /// Changes the workout type and updates the energy value of a workout currently being recorded.

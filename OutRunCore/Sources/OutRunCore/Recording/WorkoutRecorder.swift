@@ -109,8 +109,8 @@ public class WorkoutRecorder {
         
         do {
             let date: Date = .now
-            if let workout = try await database.recoverUnfinishedWorkout(recoveryDate: date) {
-                try await state.startOrContinue(workout, on: date)
+            if let recovered = try await database.recoverUnfinishedWorkout() {
+                try await state.startOrContinue(recovered.workout, on: date, runningPause: recovered.runningPause)
             }
         } catch {
             logger.error("Failed to recover unfinished workout: \((error as CustomDebugStringConvertible).debugDescription).")
@@ -166,8 +166,8 @@ public class WorkoutRecorder {
             for await location in locationStream where !Task.isCancelled {
                 guard let self else { return }
                 do {
-                    let (sample, pause) = try await state.processLocation(location, with: altitudeService?.altitude)
-                    guard let identifier = await state.workoutIdentifier else { continue }
+                    let (identifier, sample, pause, runningPauseChanged) = try await processLocation(location)
+                    guard let identifier else { continue }
                     if let sample {
                         try await database.addRouteSample(
                             sample,
@@ -179,14 +179,32 @@ public class WorkoutRecorder {
                         let formattedTimestamp = sample.timestamp.formatted(dateFormat)
                         logger.info("Added sample for \(formattedTimestamp) to route.")
                     }
-                    if let pause {
-                        try await database.addPause(pause, toWorkoutWith: identifier)
+                    if pause != nil || runningPauseChanged {
+                        try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
                     }
                 } catch {
                     logger.error("Failed to process location: \((error as CustomDebugStringConvertible).debugDescription).")
                 }
             }
         }
+    }
+    
+    @BackgroundActor
+    private func processLocation(_ location: CLLocation?) throws -> (
+        identifier: UUID?,
+        sample: RawWorkoutRouteDataSample?,
+        pause: RawWorkoutPause?,
+        runningPauseChanged: Bool
+    ) {
+        let previousRunningPause = state.runningPause
+        let (sample, pause) = try state.processLocation(location, with: altitudeService?.altitude)
+        return (state.workoutIdentifier, sample, pause, state.runningPause != previousRunningPause)
+    }
+
+    /// Persists the ended pause together with the pause running at the time of the call.
+    @BackgroundActor
+    private func updatePauses(ofWorkoutWith identifier: UUID, endedPause: RawWorkoutPause?) async throws {
+        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: endedPause, runningPause: state.runningPause)
     }
     
     private func startLocationServiceStatusUpdates() -> Task<Void, Never> {
@@ -305,9 +323,8 @@ public class WorkoutRecorder {
     public func pauseRecording() async throws {
         do {
             guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            if let pause = try state.pause(on: .now) {
-                try await database.addPause(pause, toWorkoutWith: identifier)
-            }
+            let pause = try state.pause(on: .now)
+            try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
             logger.info("Paused active workout recording.")
         } catch {
             logger.error("Failed to pause active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
@@ -320,9 +337,8 @@ public class WorkoutRecorder {
     public func resumeRecording() async throws {
         do {
             guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            if let pause = try state.resume(on: .now) {
-                try await database.addPause(pause, toWorkoutWith: identifier)
-            }
+            let pause = try state.resume(on: .now)
+            try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
             logger.info("Resumed active workout recording.")
         } catch {
             logger.error("Failed to resume active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
@@ -341,7 +357,7 @@ public class WorkoutRecorder {
             let (pause, distance) = try state.end(on: date)
             let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
             if let pause {
-                try await database.addPause(pause, toWorkoutWith: identifier)
+                try await database.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
             }
             let workout = try await database.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
             if workout == nil {
