@@ -68,12 +68,17 @@ actor Database: ModelActor {
         guard let endDate = workout.endDate else { throw DatabaseError.workoutNotFinished }
         workout.endDate = nil
         modelContext.insert(WorkoutPause(startDate: endDate, endDate: continueDate, userInitiated: true, workout: workout))
+        workout.runningPauseStartDate = nil
+        workout.runningPauseUserInitiated = nil
         workout.lastEditDate = .now
         try modelContext.save()
         return RawWorkout(workout: workout)
     }
     
-    /// Adds a route sample to a workout currently being recorded.
+    /// Adds a route sample to a workout currently being recorded and stores the pauses of the workout with it in one save.
+    /// - parameter endedPause: The pause that ended with the sample, if any.
+    /// - parameter runningPause: The pause running now, `nil` if none is. Every call overwrites the stored running pause, so callers must
+    /// pass the pause running now, not only a pause that just started.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
     func addRouteSample(
         _ sample: RawWorkoutRouteDataSample,
@@ -87,6 +92,9 @@ actor Database: ModelActor {
         let workout = try fetchWorkout(with: identifier)
         guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
         modelContext.insert(WorkoutRouteDataSample(from: sample, attachTo: workout))
+        if let endedPause { modelContext.insert(WorkoutPause(from: endedPause, attachTo: workout)) }
+        workout.runningPauseStartDate = runningPause?.startDate
+        workout.runningPauseUserInitiated = runningPause?.userInitiated
         workout.distance = updatedDistance
         if let updatedEnergy = updatedEnergy { workout.energy = updatedEnergy }
         if let updatedRepetitions = updatedRepetitions { workout.repetitions = updatedRepetitions }
@@ -95,6 +103,7 @@ actor Database: ModelActor {
     }
     
     /// Finalizes a workout currently being recorded with its final distance and energy and saves or discards it based on that distance.
+    /// - parameter endedPause: The pause that ended with the workout, if any, stored in the same save. The stored running pause is cleared.
     /// - returns: A `RawWorkout` representing the final recorded workout if the final distance is larger than zero, `nil` otherwise.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
     func finalizeWorkout(
@@ -106,6 +115,7 @@ actor Database: ModelActor {
     ) throws -> RawWorkout? {
         let workout = try fetchWorkout(with: identifier)
         guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
+        if let endedPause { modelContext.insert(WorkoutPause(from: endedPause, attachTo: workout)) }
         if distance > .zero {
             workout.distance = distance
             workout.energy = energy
@@ -134,15 +144,19 @@ actor Database: ModelActor {
         try modelContext.save()
     }
 
-    /// Fetches an unfinished workout to recover the recording process after termination.
+    /// Fetches the unfinished workout started last to recover the recording process after termination.
     /// - returns: The unfinished workout and the pause that was running when the recording process was terminated. Without a stored
     /// running pause, an automatic pause from the `lastEditDate` is stored and returned, since nothing was recorded after it. `nil` if
     /// there is no workout to recover.
-    /// - throws: Throws if fetching the workout or storing the automatic pause fails. The method will **not** throw if there is no
-    /// workout to recover.
+    /// - throws: Throws if fetching the workout or storing the automatic pause fails. The method will **not** throw if there is no workout
+    /// to recover.
     /// - note: A stored running pause without `runningPauseUserInitiated` is treated as automatic.
     func recoverUnfinishedWorkout() throws -> (workout: RawWorkout, runningPause: RunningPause)? {
-        let descriptor = FetchDescriptor<Workout>(predicate: #Predicate { $0.endDate == nil })
+        var descriptor = FetchDescriptor<Workout>(
+            predicate: #Predicate { $0.endDate == nil },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 1
         guard let workout = try modelContext.fetch(descriptor).first else { return nil }
         let runningPause: RunningPause
         if let startDate = workout.runningPauseStartDate {

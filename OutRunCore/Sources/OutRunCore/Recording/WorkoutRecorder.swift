@@ -216,8 +216,7 @@ public class WorkoutRecorder {
                     )
                     let formattedTimestamp = sample.timestamp.formatted(dateFormat)
                     logger.info("Added sample for \(formattedTimestamp, privacy: .public) to route.")
-                }
-                if pause != nil || runningPause != previousRunningPause {
+                } else if pause != nil || runningPause != previousRunningPause {
                     try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: runningPause)
                 }
             } catch {
@@ -339,14 +338,15 @@ public class WorkoutRecorder {
                 try state.startOrContinue(workout, on: date)
                 logger.info("Continued recording of workout with identifier \(identifier).")
             } catch {
-                logger.error("Failed to contnue recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                logger.error("Failed to continue recording: \((error as CustomDebugStringConvertible).debugDescription).")
                 throw error
             }
         }.value
     }
     
     /// Pauses the recording process to be resumed in the near future.
-    /// - throws: If the transition to a
+    /// - throws: If the transition to a manually paused state fails, because no workout is being recorded or it is already manually paused,
+    /// or if persisting the pause fails.
     /// - note: Data will be collected even while paused, but ignored in the statistic calculation.
     @BackgroundActor
     public func pauseRecording() async throws {
@@ -390,9 +390,6 @@ public class WorkoutRecorder {
                 let date: Date = .now
                 let (pause, distance) = try state.end(on: date)
                 let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
-                if let pause {
-                    try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
-                }
                 let workout = try await persistence.finalizeWorkout(
                     with: identifier,
                     endDate: date,
@@ -472,6 +469,7 @@ public class WorkoutRecorder {
                 state.changeWorkoutType(to: oldType)
                 let description = (error as CustomDebugStringConvertible).debugDescription
                 logger.error("Failed to update type of workout with identifier \(identifier) to \(type.debugDescription): \(description).")
+                throw error
             }
         }.value
     }
