@@ -1051,6 +1051,48 @@ struct WorkoutRecorderStateTests {
         expectMatchingDistances(recording)
     }
 
+    @Test(
+        "A short running automatic pause of a recovered workout is discarded and adds back the steps after its start, including the step across the restart",
+        arguments: [3.5, 4]
+    )
+    func shortRecoveredAutomaticPauseIsDiscarded(pauseStartOffset: TimeInterval) throws {
+        let recording = try makeRecoveredRecording(
+            pauseAutomatically: true,
+            runningPause: .init(startDate: date(pauseStartOffset), userInitiated: false),
+            recoveryOffset: 4.5
+        )
+        let distanceBeforePause = pauseStartOffset < 4 ? distance(alongSteps: 0, 1) : distance(alongSteps: 0, 1) + distance(alongSteps: 3, 4)
+        expectDistance(recording.state.distance, distanceBeforePause)
+        #expect(try recording.process(location(steps: 5, at: 6, speed: 3)).pause == nil)
+        #expect(recording.state.status == .recording)
+        expectDistance(recording.state.distance, distance(alongSteps: 0, 1) + distance(alongSteps: 3, 4, 5))
+        #expect(recording.state.activeDuration.timeInterval(for: date(10)) == 9)
+        try run(recording, from: 6, at: 7, count: 3)
+        try recording.end(on: date(10))
+        expectMatchingDistances(recording)
+    }
+
+    @Test("A short running automatic pause of a recovered workout ended with the recording is discarded and adds back its steps")
+    func shortRecoveredAutomaticPauseDiscardedOnEnd() throws {
+        let recording = try makeRecoveredRecording(
+            pauseAutomatically: true,
+            runningPause: .init(startDate: date(3.5), userInitiated: false),
+            recoveryOffset: 4.5
+        )
+        try recording.process(location(steps: 5, at: 5, speed: 0))
+        let distance = try recording.end(on: date(6))
+        expectDistance(distance, self.distance(alongSteps: 0, 1) + self.distance(alongSteps: 3, 4, 5))
+        #expect(recording.pauses.count == 1)
+        expectMatchingDistances(recording)
+    }
+
+    @Test("The first location after restoring a workout is filtered against its last stored route sample")
+    func firstLocationAfterRestoreIsFiltered() throws {
+        let recording = try makeRecoveredRecording(runningPause: .init(startDate: date(4), userInitiated: true), recoveryOffset: 4.5)
+        #expect(try recording.process(location(steps: 4, at: 4.8, speed: 0)).sample == nil)
+        #expect(try recording.process(location(steps: 5, at: 5.5, speed: 0)).sample != nil)
+    }
+
     @Test("A running automatic pause of a recovered workout ends at the next location if automatic pauses are disabled")
     func recoveredAutomaticPauseEndsWhenDisabled() throws {
         let recording = try makeRecoveredRecording(runningPause: .init(startDate: date(4), userInitiated: false), recoveryOffset: 20)
