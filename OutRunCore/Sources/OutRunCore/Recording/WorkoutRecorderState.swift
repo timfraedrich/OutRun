@@ -54,7 +54,7 @@ class WorkoutRecorderState {
     private var manuallyPausedSince: Date?
     private var automaticallyPausedSince: Date?
     private var lastPauseStateChangeDate: Date?
-    /// The returned pauses that can still interrupt the step from the last recorded location to the next one.
+    /// The stored and returned pauses that can still interrupt the step from the last recorded location to the next one.
     private var interruptingPauses: [RawWorkoutPause] = []
     /// The steps only excluded from the distance by the running automatic pause, added back if that pause gets discarded.
     private var stepsDuringDiscardablePause: [Step] = []
@@ -142,6 +142,11 @@ class WorkoutRecorderState {
         lastResumeDate = date
         lastLocation = nil
         route = workout.route.map(\.coordinate)
+        let sortedRoute = workout.route.sorted(using: KeyPathComparator(\.timestamp))
+        lastRecordedLocation = sortedRoute.last.map(CLLocation.init(routeSample:))
+        interruptingPauses = workout.pauses.filter { pause in
+            lastRecordedLocation.map { pause.endDate > $0.timestamp } ?? true
+        }
         // TODO: add restore of rollingDistance, rollingDuration and rollingSpeedSamples
         if let lastPause = workout.pauses.max(by: { $0.endDate < $1.endDate }) {
             let lastActiveDuration = Calculation.calculateActiveDuration(
@@ -168,6 +173,13 @@ class WorkoutRecorderState {
             manuallyPausedSince = runningPause.startDate
         } else {
             automaticallyPausedSince = runningPause.startDate
+            stepsDuringDiscardablePause = zip(sortedRoute, sortedRoute.dropFirst()).compactMap { previousSample, sample in
+                guard runningPause.startDate < sample.timestamp, !workout.pauses.contains(where: { pause in
+                    pause.interrupts(stepFrom: previousSample.timestamp, to: sample.timestamp)
+                }) else { return nil }
+                let stepDistance = CLLocation(routeSample: sample).distance(from: CLLocation(routeSample: previousSample))
+                return (stepDistance, previousSample.timestamp.distance(to: sample.timestamp))
+            }
         }
         try transition(to: .paused(manual: runningPause.userInitiated))
     }
