@@ -80,7 +80,9 @@ actor Database: ModelActor {
         toWorkoutWith identifier: UUID,
         updatedDistance: Double,
         updatedEnergy: Double?,
-        updatedRepetitions: Int?
+        updatedRepetitions: Int?,
+        endedPause: RawWorkoutPause?,
+        runningPause: RunningPause?
     ) throws {
         let workout = try fetchWorkout(with: identifier)
         guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
@@ -95,7 +97,13 @@ actor Database: ModelActor {
     /// Finalizes a workout currently being recorded with its final distance and energy and saves or discards it based on that distance.
     /// - returns: A `RawWorkout` representing the final recorded workout if the final distance is larger than zero, `nil` otherwise.
     /// - throws: Throws if the workout cannot be found, is already finished or saving it fails.
-    func finalizeWorkout(with identifier: UUID, endDate: Date, distance: Double, energy: Double?) throws -> RawWorkout? {
+    func finalizeWorkout(
+        with identifier: UUID,
+        endDate: Date,
+        distance: Double,
+        energy: Double?,
+        endedPause: RawWorkoutPause?
+    ) throws -> RawWorkout? {
         let workout = try fetchWorkout(with: identifier)
         guard workout.endDate == nil else { throw DatabaseError.workoutAlreadyFinished }
         if distance > .zero {

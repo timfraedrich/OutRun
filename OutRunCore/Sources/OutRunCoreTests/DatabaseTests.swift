@@ -40,7 +40,9 @@ struct DatabaseTests {
                     toWorkoutWith: identifier,
                     updatedDistance: updatedDistance,
                     updatedEnergy: exampleWorkout.energy,
-                    updatedRepetitions: exampleWorkout.repetitions
+                    updatedRepetitions: exampleWorkout.repetitions,
+                    endedPause: nil,
+                    runningPause: nil
                 )
             } else if let sample = sample as? RawWorkoutPause {
                 try await database.updatePauses(ofWorkoutWith: identifier, endedPause: sample, runningPause: nil)
@@ -50,7 +52,8 @@ struct DatabaseTests {
             with: identifier,
             endDate: endDate,
             distance: exampleWorkout.distance,
-            energy: exampleWorkout.energy
+            energy: exampleWorkout.energy,
+            endedPause: nil
         )
         else { throw "Workout was incorrectly discarded" }
         resultWorkout.id = exampleWorkout.id
@@ -72,7 +75,8 @@ struct DatabaseTests {
             with: exampleWorkout.id,
             endDate: newEndDate,
             distance: exampleWorkout.distance,
-            energy: exampleWorkout.energy
+            energy: exampleWorkout.energy,
+            endedPause: nil
         )
         else { throw "Workout was incorrectly discarded" }
         #expect(resultWorkout.endDate == newEndDate)
@@ -93,7 +97,7 @@ struct DatabaseTests {
         let database = try await Database(isStoredInMemoryOnly: true)
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
         let endDate = exampleWorkout.startDate.addingTimeInterval(600)
-        let result = try await database.finalizeWorkout(with: identifier, endDate: endDate, distance: 2500, energy: 120)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: endDate, distance: 2500, energy: 120, endedPause: nil)
         let resultWorkout = try #require(result)
         #expect(resultWorkout.distance == 2500)
         #expect(resultWorkout.energy == 120)
@@ -108,7 +112,7 @@ struct DatabaseTests {
     func finalizeWorkoutOverwritesEnergyWithNil() async throws {
         let database = try await Database(isStoredInMemoryOnly: true)
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
-        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 1000, energy: nil)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 1000, energy: nil, endedPause: nil)
         let resultWorkout = try #require(result)
         #expect(resultWorkout.energy == nil)
         let storedWorkout = try #require(try await database.fetchWorkouts().first { $0.id == identifier })
@@ -119,7 +123,7 @@ struct DatabaseTests {
     func finalizeWorkoutDiscardsOnZeroPassedDistance() async throws {
         let database = try await Database(isStoredInMemoryOnly: true)
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: 50)
-        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 0, energy: 50)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 0, energy: 50, endedPause: nil)
         #expect(result == nil)
         #expect(try await database.fetchWorkouts().isEmpty)
     }
@@ -128,7 +132,7 @@ struct DatabaseTests {
     func finalizeWorkoutKeepsOnPositivePassedDistance() async throws {
         let database = try await Database(isStoredInMemoryOnly: true)
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 0, energy: nil)
-        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 300, energy: 20)
+        let result = try await database.finalizeWorkout(with: identifier, endDate: .now, distance: 300, energy: 20, endedPause: nil)
         let resultWorkout = try #require(result)
         #expect(resultWorkout.distance == 300)
         #expect(resultWorkout.energy == 20)
@@ -206,7 +210,9 @@ struct DatabaseTests {
             toWorkoutWith: recordingWorkout.id,
             updatedDistance: 0,
             updatedEnergy: nil,
-            updatedRepetitions: nil
+            updatedRepetitions: nil,
+            endedPause: nil,
+            runningPause: nil
         )
         let pause = RawWorkoutPause(startDate: recordingStart, endDate: recordingStart.addingTimeInterval(1), userInitiated: true)
         try await database.updatePauses(ofWorkoutWith: recordingWorkout.id, endedPause: pause, runningPause: nil)
@@ -290,7 +296,15 @@ struct DatabaseTests {
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
         let firstRecovery = try #require(try await database.recoverUnfinishedWorkout())
         let routeSample = try #require(exampleWorkout.route.dropFirst().first)
-        try await database.addRouteSample(routeSample, toWorkoutWith: identifier, updatedDistance: 1000, updatedEnergy: nil, updatedRepetitions: nil)
+        try await database.addRouteSample(
+            routeSample,
+            toWorkoutWith: identifier,
+            updatedDistance: 1000,
+            updatedEnergy: nil,
+            updatedRepetitions: nil,
+            endedPause: nil,
+            runningPause: firstRecovery.runningPause
+        )
         #expect(try storedWorkout(with: identifier, in: database).lastEditDate > firstRecovery.runningPause.startDate)
         let secondRecovery = try #require(try await database.recoverUnfinishedWorkout())
         #expect(secondRecovery.runningPause == firstRecovery.runningPause)
@@ -310,8 +324,130 @@ struct DatabaseTests {
         let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
         let start = Date(timeIntervalSinceReferenceDate: 1_000)
         try await database.updatePauses(ofWorkoutWith: identifier, endedPause: nil, runningPause: .init(startDate: start, userInitiated: true))
-        _ = try await database.finalizeWorkout(with: identifier, endDate: start.addingTimeInterval(60), distance: 1000, energy: nil)
+        _ = try await database.finalizeWorkout(
+            with: identifier,
+            endDate: start.addingTimeInterval(60),
+            distance: 1000,
+            energy: nil,
+            endedPause: nil
+        )
         let stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.runningPauseStartDate == nil)
+        #expect(stored.runningPauseUserInitiated == nil)
+    }
+
+    @Test("Adding A Route Sample Stores The Ended And The Running Pause With It")
+    func addRouteSampleStoresEndedAndRunningPause() async throws {
+        let exampleWorkout = try readExampleWorkout()
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let samples = Array(exampleWorkout.route.dropFirst().prefix(2))
+        try #require(samples.count == 2)
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let automaticPause = RawWorkoutPause(startDate: start, endDate: start.addingTimeInterval(10), userInitiated: false)
+        let manualPause = RunningPause(startDate: automaticPause.endDate, userInitiated: true)
+
+        try await database.addRouteSample(
+            samples[0],
+            toWorkoutWith: identifier,
+            updatedDistance: 1100,
+            updatedEnergy: nil,
+            updatedRepetitions: nil,
+            endedPause: automaticPause,
+            runningPause: manualPause
+        )
+        var stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.route.count == 2)
+        #expect(stored.distance == 1100)
+        #expect(stored.pauses.map { RawWorkoutPause(from: $0) } == [automaticPause])
+        #expect(stored.runningPauseStartDate == manualPause.startDate)
+        #expect(stored.runningPauseUserInitiated == true)
+
+        try await database.addRouteSample(
+            samples[1],
+            toWorkoutWith: identifier,
+            updatedDistance: 1200,
+            updatedEnergy: nil,
+            updatedRepetitions: nil,
+            endedPause: nil,
+            runningPause: nil
+        )
+        stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.route.count == 3)
+        #expect(stored.pauses.count == 1)
+        #expect(stored.runningPauseStartDate == nil)
+        #expect(stored.runningPauseUserInitiated == nil)
+    }
+
+    @Test("Finalizing A Workout Stores The Ended Pause With It")
+    func finalizeWorkoutStoresEndedPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 1000, energy: nil)
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let manualPause = RawWorkoutPause(startDate: start, endDate: start.addingTimeInterval(30), userInitiated: true)
+        try await database.updatePauses(
+            ofWorkoutWith: identifier,
+            endedPause: nil,
+            runningPause: .init(startDate: manualPause.startDate, userInitiated: true)
+        )
+        let result = try await database.finalizeWorkout(
+            with: identifier,
+            endDate: manualPause.endDate,
+            distance: 1000,
+            energy: nil,
+            endedPause: manualPause
+        )
+        #expect(try #require(result).pauses == [manualPause])
+        let stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.pauses.map { RawWorkoutPause(from: $0) } == [manualPause])
+        #expect(stored.runningPauseStartDate == nil)
+        #expect(stored.runningPauseUserInitiated == nil)
+    }
+
+    @Test("Finalizing A Discarded Workout Leaves No Ended Pause Behind")
+    func finalizeDiscardedWorkoutLeavesNoEndedPause() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        let identifier = try await recordUnfinishedWorkout(in: database, distance: 0, energy: nil)
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let manualPause = RawWorkoutPause(startDate: start, endDate: start.addingTimeInterval(30), userInitiated: true)
+        let result = try await database.finalizeWorkout(
+            with: identifier,
+            endDate: manualPause.endDate,
+            distance: 0,
+            energy: nil,
+            endedPause: manualPause
+        )
+        #expect(result == nil)
+        #expect(try await database.fetchWorkouts().isEmpty)
+        #expect(try ModelContext(database.modelContainer).fetchCount(FetchDescriptor<WorkoutPause>()) == 0)
+    }
+
+    @Test("Recovering Picks The Unfinished Workout Started Last")
+    func recoveryPicksLatestStartedWorkout() async throws {
+        let database = try await Database(isStoredInMemoryOnly: true)
+        _ = try await database.initializeWorkout(with: .running, startDate: Date(timeIntervalSinceReferenceDate: 2_000))
+        let latest = try await database.initializeWorkout(with: .running, startDate: Date(timeIntervalSinceReferenceDate: 3_000))
+        _ = try await database.initializeWorkout(with: .running, startDate: Date(timeIntervalSinceReferenceDate: 1_000))
+        let recovered = try #require(try await database.recoverUnfinishedWorkout())
+        #expect(recovered.workout.id == latest.id)
+    }
+
+    @Test("Continuing A Workout Clears Its Running Pause")
+    func continueWorkoutClearsRunningPause() async throws {
+        let exampleWorkout = try readExampleWorkout()
+        let endDate = try #require(exampleWorkout.endDate)
+        let database = try await Database(isStoredInMemoryOnly: true)
+        try await database.insert(exampleWorkout)
+        let context = ModelContext(database.modelContainer)
+        let identifier = exampleWorkout.id
+        let workout = try #require(try context.fetch(FetchDescriptor<Workout>(predicate: #Predicate { $0.id == identifier })).first)
+        workout.runningPauseStartDate = endDate.addingTimeInterval(-10)
+        workout.runningPauseUserInitiated = true
+        try context.save()
+
+        _ = try await database.continueWorkout(with: identifier, continueDate: endDate.addingTimeInterval(37))
+        let stored = try storedWorkout(with: identifier, in: database)
+        #expect(stored.endDate == nil)
         #expect(stored.runningPauseStartDate == nil)
         #expect(stored.runningPauseUserInitiated == nil)
     }
@@ -332,7 +468,9 @@ struct DatabaseTests {
             toWorkoutWith: identifier,
             updatedDistance: distance,
             updatedEnergy: energy,
-            updatedRepetitions: nil
+            updatedRepetitions: nil,
+            endedPause: nil,
+            runningPause: nil
         )
         return identifier
     }

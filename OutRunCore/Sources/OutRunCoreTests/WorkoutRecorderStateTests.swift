@@ -104,10 +104,12 @@ struct WorkoutRecorderStateTests {
 
     /// Starts recording a workout as returned by continuing or recovering it on `continueOffset`: a route with one step on each side
     /// of a pause, followed by the pause inserted from the end of the recording interruption up to `continueOffset`.
+    /// - parameter storedDistance: The distance stored with the workout, by default the one calculated from its route and pauses.
     private func makeContinuedRecording(
         pauseAutomatically: Bool = false,
         interruptedByUser: Bool,
-        continueOffset: TimeInterval
+        continueOffset: TimeInterval,
+        storedDistance: Double? = nil
     ) throws -> DistanceRecording {
         let route = (0...4).map { RawWorkoutRouteDataSample(from: location(steps: Double($0), at: Double($0), speed: 3)) }
         let pauses = [
@@ -117,7 +119,7 @@ struct WorkoutRecorderStateTests {
         let workout = RawWorkout(
             id: .init(),
             type: .running,
-            distance: Calculation.calculateDistance(from: route, and: pauses) ?? .zero,
+            distance: storedDistance ?? Calculation.calculateDistance(from: route, and: pauses) ?? .zero,
             startDate: startDate,
             endDate: nil,
             energy: nil,
@@ -988,6 +990,18 @@ struct WorkoutRecorderStateTests {
         let recording = try makeContinuedRecording(pauseAutomatically: true, interruptedByUser: interruptedByUser, continueOffset: 20)
         let endOffset = try simulateRandomRecording(recording, locationsFrom: 18, tapsFrom: 20, seed: seed)
         try recording.end(on: date(endOffset))
+        expectMatchingDistances(recording)
+    }
+
+    @Test(
+        "The distance of a continued workout is recalculated from its route and pauses instead of using the stored distance",
+        arguments: [true, false]
+    )
+    func continuedDistanceIsRecalculated(interruptedByUser: Bool) throws {
+        let recording = try makeContinuedRecording(interruptedByUser: interruptedByUser, continueOffset: 20, storedDistance: 1_000)
+        expectDistance(recording.state.distance, distance(alongSteps: 0, 1) + distance(alongSteps: 3, 4))
+        try run(recording, from: 5, at: 21, count: 3)
+        try recording.end(on: date(24))
         expectMatchingDistances(recording)
     }
 

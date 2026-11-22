@@ -20,7 +20,7 @@ import Foundation
 @testable import OutRunCore
 
 /// Delegates every call to an in-memory database while logging the start and completion of each call in order. The next call of a
-/// kind can be held before it reaches the database until it is released.
+/// kind can be held before it reaches the database until it is released, or made to fail instead of reaching it.
 actor MockRecorderPersistence: WorkoutRecorderPersistence {
 
     let database: Database
@@ -29,6 +29,7 @@ actor MockRecorderPersistence: WorkoutRecorderPersistence {
     private var armedHolds: Set<Kind> = []
     private var heldCalls: [Kind: (call: Call, continuation: CheckedContinuation<Void, Never>)] = [:]
     private var heldCallWaiters: [Kind: [CheckedContinuation<Call, Never>]] = [:]
+    private var armedFailures: [Kind: any Error] = [:]
 
     init() async throws {
         database = try await Database(isStoredInMemoryOnly: true)
@@ -53,7 +54,19 @@ actor MockRecorderPersistence: WorkoutRecorderPersistence {
         heldCalls.removeValue(forKey: kind)?.continuation.resume()
     }
 
+    // MARK: Failing
+
+    /// Makes the next call of the given kind throw the given error instead of reaching the database. A hold of that call applies first.
+    func fail(_ kind: Kind, with error: any Error) {
+        armedFailures[kind] = error
+    }
+
     // MARK: Log
+
+    /// All calls in the order they started.
+    func calls() -> [Call] {
+        events.filter { $0.phase == .started }.map(\.call)
+    }
 
     /// The calls of the given kind in the order they started.
     func calls(of kind: Kind) -> [Call] {
@@ -101,15 +114,25 @@ actor MockRecorderPersistence: WorkoutRecorderPersistence {
         toWorkoutWith identifier: UUID,
         updatedDistance: Double,
         updatedEnergy: Double?,
-        updatedRepetitions: Int?
+        updatedRepetitions: Int?,
+        endedPause: RawWorkoutPause?,
+        runningPause: RunningPause?
     ) async throws {
-        try await perform(.addRouteSample, sampleTimestamp: sample.timestamp, distance: updatedDistance) {
+        try await perform(
+            .addRouteSample,
+            sampleTimestamp: sample.timestamp,
+            endedPause: endedPause,
+            runningPause: runningPause,
+            distance: updatedDistance
+        ) {
             try await database.addRouteSample(
                 sample,
                 toWorkoutWith: identifier,
                 updatedDistance: updatedDistance,
                 updatedEnergy: updatedEnergy,
-                updatedRepetitions: updatedRepetitions
+                updatedRepetitions: updatedRepetitions,
+                endedPause: endedPause,
+                runningPause: runningPause
             )
         }
     }
@@ -120,9 +143,21 @@ actor MockRecorderPersistence: WorkoutRecorderPersistence {
         }
     }
 
-    func finalizeWorkout(with identifier: UUID, endDate: Date, distance: Double, energy: Double?) async throws -> RawWorkout? {
-        try await perform(.finalizeWorkout, distance: distance) {
-            try await database.finalizeWorkout(with: identifier, endDate: endDate, distance: distance, energy: energy)
+    func finalizeWorkout(
+        with identifier: UUID,
+        endDate: Date,
+        distance: Double,
+        energy: Double?,
+        endedPause: RawWorkoutPause?
+    ) async throws -> RawWorkout? {
+        try await perform(.finalizeWorkout, endedPause: endedPause, distance: distance) {
+            try await database.finalizeWorkout(
+                with: identifier,
+                endDate: endDate,
+                distance: distance,
+                energy: energy,
+                endedPause: endedPause
+            )
         }
     }
 
@@ -163,6 +198,7 @@ actor MockRecorderPersistence: WorkoutRecorderPersistence {
             }
         }
         do {
+            if let error = armedFailures.removeValue(forKey: kind) { throw error }
             let result = try await operation()
             events.append(.init(call: call, phase: .completed))
             return result

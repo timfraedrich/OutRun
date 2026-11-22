@@ -38,12 +38,20 @@ protocol WorkoutRecorderPersistence: Sendable {
         toWorkoutWith identifier: UUID,
         updatedDistance: Double,
         updatedEnergy: Double?,
-        updatedRepetitions: Int?
+        updatedRepetitions: Int?,
+        endedPause: RawWorkoutPause?,
+        runningPause: RunningPause?
     ) async throws
 
     func updatePauses(ofWorkoutWith identifier: UUID, endedPause: RawWorkoutPause?, runningPause: RunningPause?) async throws
 
-    func finalizeWorkout(with identifier: UUID, endDate: Date, distance: Double, energy: Double?) async throws -> RawWorkout?
+    func finalizeWorkout(
+        with identifier: UUID,
+        endDate: Date,
+        distance: Double,
+        energy: Double?,
+        endedPause: RawWorkoutPause?
+    ) async throws -> RawWorkout?
 
     @discardableResult
     func changeWorkoutType(ofWorkoutWith identifier: UUID, to type: WorkoutType, updatedEnergy: Double?) async throws -> RawWorkout

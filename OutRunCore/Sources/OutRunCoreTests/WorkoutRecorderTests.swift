@@ -68,12 +68,12 @@ struct WorkoutRecorderTests {
         await fixture.recorder.process(location(steps: 1, at: 2, after: startDate, speed: 0))
         #expect(await fixture.recorder.state.status == .paused(manual: false))
 
-        await fixture.persistence.hold(.updatePauses)
+        await fixture.persistence.hold(.addRouteSample)
         let processing = Task { await fixture.recorder.process(location(steps: 2, at: 8, after: startDate)) }
-        let heldWrite = await fixture.persistence.waitUntilHeld(.updatePauses)
+        let heldWrite = await fixture.persistence.waitUntilHeld(.addRouteSample)
         let ending = Task { try await fixture.recorder.endRecording() }
         try await Task.sleep(for: forbiddenCallWait)
-        await fixture.persistence.release(.updatePauses)
+        await fixture.persistence.release(.addRouteSample)
         await processing.value
         _ = try await ending.value
 
@@ -105,10 +105,12 @@ struct WorkoutRecorderTests {
         let automaticPause = RunningPause(startDate: date(2, after: startDate), userInitiated: false)
         let manualPause = RunningPause(startDate: date(2, after: startDate), userInitiated: true)
         let supersededPause = RawWorkoutPause(startDate: date(2, after: startDate), endDate: date(2, after: startDate), userInitiated: false)
+        #expect(heldWrite.runningPause == automaticPause)
         let writes = await fixture.persistence.calls(of: .updatePauses).filter { $0.number > heldWrite.number }
-        #expect(writes.map(\.runningPause) == [automaticPause, manualPause])
-        #expect(writes.map(\.endedPause) == [nil, supersededPause])
-        let tapWrite = try #require(writes.first { $0.endedPause == supersededPause })
+        #expect(writes.dropLast().allSatisfy { $0.runningPause == automaticPause && $0.endedPause == nil })
+        let tapWrite = try #require(writes.last)
+        #expect(tapWrite.runningPause == manualPause)
+        #expect(tapWrite.endedPause == supersededPause)
         await expect(heldWrite, in: fixture.persistence, toCompleteBeforeStartOf: tapWrite)
         let runningPause = await fixture.recorder.state.runningPause
         #expect(runningPause == manualPause)
@@ -123,12 +125,12 @@ struct WorkoutRecorderTests {
         await fixture.recorder.process(location(steps: 0, at: 1, after: startDate))
         await fixture.recorder.process(location(steps: 1, at: 2, after: startDate, speed: 0))
 
-        await fixture.persistence.hold(.updatePauses)
+        await fixture.persistence.hold(.addRouteSample)
         let processing = Task { await fixture.recorder.process(location(steps: 2, at: 8, after: startDate)) }
-        let heldWrite = await fixture.persistence.waitUntilHeld(.updatePauses)
+        let heldWrite = await fixture.persistence.waitUntilHeld(.addRouteSample)
         let tapping = Task { try await fixture.recorder.pauseRecording() }
         try await Task.sleep(for: forbiddenCallWait)
-        await fixture.persistence.release(.updatePauses)
+        await fixture.persistence.release(.addRouteSample)
         await processing.value
         try await tapping.value
 
@@ -213,6 +215,118 @@ struct WorkoutRecorderTests {
         expectDistanceToMatchStoredData(of: workout)
         #expect(workout.runningPauseStartDate == nil)
         #expect(workout.runningPauseUserInitiated == nil)
+    }
+
+    // MARK: Writes
+
+    @Test("A fast location ending an automatic pause persists its sample and the ended pause in one call")
+    func fastLocationEndingAutomaticPausePersistsSampleAndPauseInOneCall() async throws {
+        let fixture = try await Fixture(pauseAutomatically: true)
+        let startDate = try await fixture.startRecording()
+        await fixture.recorder.process(location(steps: 0, at: 1, after: startDate))
+        await fixture.recorder.process(location(steps: 1, at: 2, after: startDate, speed: 0))
+        let previousCallCount = await fixture.persistence.calls().count
+
+        await fixture.recorder.process(location(steps: 2, at: 8, after: startDate))
+
+        let automaticPause = RawWorkoutPause(startDate: date(2, after: startDate), endDate: date(8, after: startDate), userInitiated: false)
+        let calls = await fixture.persistence.calls().dropFirst(previousCallCount)
+        #expect(calls.map(\.kind) == [.addRouteSample])
+        let call = try #require(calls.first)
+        #expect(call.sampleTimestamp == date(8, after: startDate))
+        #expect(call.endedPause == automaticPause)
+        #expect(call.runningPause == nil)
+        #expect(try fixture.storedWorkout().pauses.map { RawWorkoutPause(from: $0) } == [automaticPause])
+        #expect(try fixture.storedRunningPause() == nil)
+    }
+
+    @Test("A slow location starting an automatic pause persists its sample and the running pause in one call")
+    func slowLocationStartingAutomaticPausePersistsSampleAndRunningPauseInOneCall() async throws {
+        let fixture = try await Fixture(pauseAutomatically: true)
+        let startDate = try await fixture.startRecording()
+        await fixture.recorder.process(location(steps: 0, at: 1, after: startDate))
+        let previousCallCount = await fixture.persistence.calls().count
+
+        await fixture.recorder.process(location(steps: 1, at: 2, after: startDate, speed: 0))
+
+        let automaticPause = RunningPause(startDate: date(2, after: startDate), userInitiated: false)
+        let calls = await fixture.persistence.calls().dropFirst(previousCallCount)
+        #expect(calls.map(\.kind) == [.addRouteSample])
+        let call = try #require(calls.first)
+        #expect(call.sampleTimestamp == date(2, after: startDate))
+        #expect(call.endedPause == nil)
+        #expect(call.runningPause == automaticPause)
+        #expect(try fixture.storedRunningPause() == automaticPause)
+    }
+
+    @Test("A slow location without a sample persists the automatic pause it started in one call")
+    func slowLocationWithoutSamplePersistsStartedAutomaticPauseInOneCall() async throws {
+        let fixture = try await Fixture(pauseAutomatically: true)
+        let startDate = try await fixture.startRecording()
+        await fixture.recorder.process(location(steps: 0, at: 1, after: startDate))
+        let previousCallCount = await fixture.persistence.calls().count
+
+        await fixture.recorder.process(location(steps: 0, at: 2, after: startDate, speed: 0))
+
+        let automaticPause = RunningPause(startDate: date(2, after: startDate), userInitiated: false)
+        let calls = await fixture.persistence.calls().dropFirst(previousCallCount)
+        #expect(calls.map(\.kind) == [.updatePauses])
+        let call = try #require(calls.first)
+        #expect(call.endedPause == nil)
+        #expect(call.runningPause == automaticPause)
+        #expect(try fixture.storedWorkout().route.count == 1)
+        #expect(try fixture.storedRunningPause() == automaticPause)
+    }
+
+    @Test("Ending during a manual pause finalizes the workout together with the pause in one call")
+    func endingDuringManualPauseFinalizesWithPauseInOneCall() async throws {
+        let fixture = try await Fixture(pauseAutomatically: false)
+        let startDate = try await fixture.startRecording()
+        await fixture.recorder.process(location(steps: 0, at: 1, after: startDate))
+        await fixture.recorder.process(location(steps: 1, at: 2, after: startDate))
+        try await fixture.recorder.pauseRecording()
+        let manualPause = try #require(await fixture.recorder.state.runningPause)
+        let previousCallCount = await fixture.persistence.calls().count
+
+        let finalized = try #require(try await fixture.recorder.endRecording())
+
+        let finalPause = RawWorkoutPause(startDate: manualPause.startDate, endDate: try #require(finalized.endDate), userInitiated: true)
+        let calls = await fixture.persistence.calls().dropFirst(previousCallCount)
+        #expect(calls.map(\.kind) == [.finalizeWorkout])
+        #expect(calls.first?.endedPause == finalPause)
+        let workout = try fixture.storedWorkout()
+        #expect(workout.pauses.map { RawWorkoutPause(from: $0) } == [finalPause])
+        expectDistanceToMatchStoredData(of: workout)
+    }
+
+    // MARK: Workout Type
+
+    @Test("A type change failing to persist during a recording throws and restores the previous type")
+    func failingTypeChangeThrowsAndRestoresPreviousType() async throws {
+        let fixture = try await Fixture(pauseAutomatically: false)
+        _ = try await fixture.startRecording()
+        let previousType = await fixture.recorder.state.workoutType
+        try #require(previousType != .cycling)
+        await fixture.persistence.fail(.changeWorkoutType, with: "Injected failure")
+
+        await #expect(throws: String.self) { try await fixture.recorder.changeWorkoutType(to: .cycling) }
+
+        #expect(await fixture.persistence.calls(of: .changeWorkoutType).count == 1)
+        #expect(await fixture.recorder.state.workoutType == previousType)
+        #expect(await fixture.publishedWorkoutType(settlingOn: previousType) == previousType)
+        #expect(try fixture.storedWorkout().type == previousType)
+    }
+
+    @Test("A type change without a recording succeeds without persisting it")
+    func typeChangeWithoutRecordingSucceedsWithoutPersistence() async throws {
+        let fixture = try await Fixture(pauseAutomatically: false)
+        await fixture.persistence.fail(.changeWorkoutType, with: "Injected failure")
+
+        try await fixture.recorder.changeWorkoutType(to: .cycling)
+
+        #expect(await fixture.persistence.calls(of: .changeWorkoutType).isEmpty)
+        #expect(await fixture.recorder.state.workoutType == .cycling)
+        #expect(await fixture.publishedWorkoutType(settlingOn: .cycling) == .cycling)
     }
 
     // MARK: Helpers
@@ -314,6 +428,15 @@ struct WorkoutRecorderTests {
             let workouts = try context.fetch(FetchDescriptor<Workout>())
             #expect(workouts.count == 1)
             return try #require(workouts.first)
+        }
+
+        /// - returns: The workout type published by the recorder once it equals the given one, or after a second at the latest.
+        func publishedWorkoutType(settlingOn type: WorkoutType) async -> WorkoutType {
+            let deadline = ContinuousClock.now + .seconds(1)
+            while recorder.workoutType != type, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return recorder.workoutType
         }
 
         func storedRunningPause() throws -> RunningPause? {

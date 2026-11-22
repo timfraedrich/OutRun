@@ -210,7 +210,9 @@ public class WorkoutRecorder {
                         toWorkoutWith: identifier,
                         updatedDistance: distance,
                         updatedEnergy: energy,
-                        updatedRepetitions: repetitions
+                        updatedRepetitions: repetitions,
+                        endedPause: pause,
+                        runningPause: runningPause
                     )
                     let formattedTimestamp = sample.timestamp.formatted(dateFormat)
                     logger.info("Added sample for \(formattedTimestamp, privacy: .public) to route.")
@@ -391,7 +393,13 @@ public class WorkoutRecorder {
                 if let pause {
                     try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
                 }
-                let workout = try await persistence.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
+                let workout = try await persistence.finalizeWorkout(
+                    with: identifier,
+                    endDate: date,
+                    distance: distance,
+                    energy: energy,
+                    endedPause: pause
+                )
                 if workout == nil {
                     logger.info("Ended workout recording and discarded data.")
                 } else {
