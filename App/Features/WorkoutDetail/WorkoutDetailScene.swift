@@ -239,7 +239,7 @@ struct WorkoutDetailScene: View {
                 openMap(metric: metric)
             } label: {
                 HStack(spacing: .extraSmall) {
-                    Text(metric.stringKey)
+                    Text(metric.localized)
                     Image(systemName: "chevron.forward")
                         .imageScale(.small)
                 }

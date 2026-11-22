@@ -254,7 +254,7 @@ struct WorkoutEditScene: View {
                     VStack(spacing: .regular) {
                         Picker("metric", selection: $selectedChartType) {
                             ForEach(availableChartTypes, id: \.self) { chartType in
-                                Text(chartType.stringKey).tag(chartType)
+                                Text(chartType.localized).tag(chartType)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -288,6 +288,10 @@ struct WorkoutEditScene: View {
                                 if let sectionedHeartRates {
                                     HeartRateChart(sectionedSamples: sectionedHeartRates, dateRange: startDate...endDate, zoomLevel: zoomLevel)
                                 }
+#if DEBUG
+                            case .uncertainty:
+                                EmptyView()
+#endif
                             }
                         }
                         .frame(height: chartHeight)

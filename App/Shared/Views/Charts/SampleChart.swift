@@ -33,7 +33,7 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
     private let sectionedSamples: CategorizedArray<Bool, Sample>
     private let pauses: [any WorkoutPauseProtocol]
     private let dateRange: ClosedRange<Date>
-    private let valueLabelKey: LocalizedStringKey
+    private let valueLabel: String
     private let valueFormatter: MeasurementFormatter
     private let unit: Unit
     private let zoomLevel: ChartZoomLevel
@@ -170,7 +170,7 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
     @ChartContentBuilder private var seriesContent: some ChartContent {
         ForEach(renderedSeries) { series in
             ForEach(series.items) { item in
-                LineMark(x: .value("timestamp", item.timestamp), y: .value(valueLabelKey, item.value))
+                LineMark(x: .value("timestamp", item.timestamp), y: .value(valueLabel, item.value))
                     .foregroundStyle(by: .value("series", series.id))
                     .zIndex(series.active ? 1 : 0)
             }
@@ -183,8 +183,8 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
                 RectangleMark(
                     xStart: .value("pause_start", indicator.startDate),
                     xEnd: .value("pause_end", indicator.endDate),
-                    yStart: .value(valueLabelKey, pauseIndicatorYRange.lowerBound),
-                    yEnd: .value(valueLabelKey, pauseIndicatorYRange.upperBound)
+                    yStart: .value(valueLabel, pauseIndicatorYRange.lowerBound),
+                    yEnd: .value(valueLabel, pauseIndicatorYRange.upperBound)
                 )
                 .clipShape(.capsule)
                 .foregroundStyle(.gray)
@@ -204,7 +204,7 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 2]))
             PointMark(
                 x: .value("selected_timestamp", selectedItem.timestamp),
-                y: .value(valueLabelKey, selectedItem.value)
+                y: .value(valueLabel, selectedItem.value)
             )
             .symbolSize(60)
             .foregroundStyle(.tint)
@@ -269,7 +269,7 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
     ///   - selection: Defaults to selection state internal to the chart.
     ///   - onTap: Called when the chart is tapped without scrubbing. Only available while the chart shows the whole date range.
     init(
-        _ valueLabelKey: LocalizedStringKey,
+        _ valueLabel: String,
         unit: Unit,
         sectionedSamples: CategorizedArray<Bool, Sample>,
         dateRange: ClosedRange<Date>,
@@ -290,12 +290,34 @@ struct SampleChart<Value: BinaryFloatingPoint & Plottable>: View {
         self.sectionedSamples = sectionedSamples
         self.pauses = pauses
         self.dateRange = dateRange
-        self.valueLabelKey = valueLabelKey
+        self.valueLabel = valueLabel
         self._scrollPosition = State(initialValue: dateRange.lowerBound)
     }
-    
+
     init(
-        _ valueLabelKey: LocalizedStringKey,
+        _ valueLabelKey: String.LocalizationValue,
+        unit: Unit,
+        sectionedSamples: CategorizedArray<Bool, Sample>,
+        dateRange: ClosedRange<Date>,
+        pauses: [any WorkoutPauseProtocol] = [],
+        zoomLevel: ChartZoomLevel = .whole,
+        selection: Binding<Date?>? = nil,
+        onTap: (() -> Void)? = nil
+    ) {
+        self.init(
+            .init(localized: valueLabelKey),
+            unit: unit,
+            sectionedSamples: sectionedSamples,
+            dateRange: dateRange,
+            pauses: pauses,
+            zoomLevel: zoomLevel,
+            selection: selection,
+            onTap: onTap
+        )
+    }
+
+    init(
+        _ valueLabelKey: String.LocalizationValue,
         unit: Unit,
         samples: [Sample],
         dateRange: ClosedRange<Date>,

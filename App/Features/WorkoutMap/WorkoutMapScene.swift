@@ -23,15 +23,15 @@ import SwiftData
 import SwiftUI
 
 struct WorkoutMapScene: View {
-    
+
     @Environment(\.self) private var environment
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(UserPreferences.self) private var userPreferences
-    
+
     @Namespace var mapScope
-    
+
     @State private var sortedRoute: [WorkoutRouteDataSample] = []
     @State private var sectionedRoute: CategorizedArray<Bool, WorkoutRouteDataSample>?
     @State private var sectionedHeartRates: CategorizedArray<Bool, any WorkoutHeartRateDataSampleProtocol>?
@@ -43,13 +43,20 @@ struct WorkoutMapScene: View {
     @State private var zoomLevel: ChartZoomLevel = .whole
     @State private var mapStyleSelection: MapStyleSelection = .standard
     @State private var error: Error?
-    
+
+#if DEBUG
+    @State private var showDebugOptions: Bool = false
+    @State private var hideRoute: Bool = false
+    @State private var showUncertainty: Bool = true
+    @State private var sectionedUncertainty: Calculation.SectionedValues<Float>?
+#endif
+
     private let id: Workout.ID
     private let addCloseButton: Bool
     private let chartHeight: CGFloat = 180
-    
+
     private var padding: Spacing = if #available(iOS 26, *) { .large } else { .regular }
-    
+
     private var routeSections: [RouteSection] {
         guard let sectionedRoute else { return [] }
         return sectionedRoute.enumerated().compactMap { index, section in
@@ -58,33 +65,39 @@ struct WorkoutMapScene: View {
             return RouteSection(id: index, active: section.category, coordinates: coordinates)
         }
     }
-    
+
     private var selectedCoordinate: CLLocationCoordinate2D? {
         guard let selectedTimestamp, !sortedRoute.isEmpty else { return nil }
         let index = sortedRoute.binarySearch { $0.timestamp < selectedTimestamp }
         return sortedRoute[safeIndex: index]?.coordinate ?? sortedRoute.last?.coordinate
     }
-    
+
     private var availableChartTypes: [WorkoutChartMetric] {
         guard let dateRange, dateRange.lowerBound < dateRange.upperBound else { return [] }
         var available: [WorkoutChartMetric] = []
         if sectionedSpeeds != nil { available.append(.speed) }
         if sectionedAltitudes != nil { available.append(.altitude) }
         if let hr = sectionedHeartRates, !hr.flatMap(\.elements).isEmpty { available.append(.heartRate) }
+#if DEBUG
+        if sectionedUncertainty != nil { available.append(.uncertainty) }
+#endif
         return available
     }
-    
+
     init(id: Workout.ID, metric: WorkoutChartMetric = .speed, addCloseButton: Bool) {
         self.id = id
         self.addCloseButton = addCloseButton
         self._selectedChartType = State(initialValue: metric)
     }
-    
+
     var body: some View {
         WorkoutMap(
             keepUserCentered: .constant(false),
             style: mapStyleSelection.style
         ) {
+#if DEBUG
+            let routeSections = hideRoute ? [] : routeSections
+#endif
             ForEach(routeSections) { section in
                 let color: Color = section.active ? .accentColor : .gray.opacity(0.75)
                 MapPolyline(coordinates: section.coordinates, contourStyle: .geodesic)
@@ -97,7 +110,9 @@ struct WorkoutMapScene: View {
                 .annotationTitles(.hidden)
             }
 #if DEBUG
-            WorkoutMapRouteUncertaintyOverlay(samples: sortedRoute, fill: .tint.opacity(0.2), stroke: .tint, lineWidth: 1)
+            if showUncertainty {
+                WorkoutMapRouteUncertaintyOverlay(samples: sortedRoute, fill: .tint.opacity(0.2), stroke: .tint, lineWidth: 1)
+            }
 #endif
         }
         .toolbar(content: toolbarContent)
@@ -105,15 +120,18 @@ struct WorkoutMapScene: View {
         .safeAreaInset(edge: .bottom, content: informationCard)
         .ignoresBottomSafeAreaOnIOS26OrLater()
         .errorAlert($error)
-        .task(loadWorkout)
+        .task(id: showUncertainty, loadWorkout)
         .onChange(of: availableChartTypes) { _, newTypes in
             if !newTypes.isEmpty, !newTypes.contains(selectedChartType) {
                 selectedChartType = newTypes[0]
             }
         }
+#if DEBUG
+        .sheet(isPresented: $showDebugOptions, content: debugOptions)
+#endif
         .colorScheme(mapStyleSelection == .standard ? colorScheme : .dark)
     }
-    
+
     @ViewBuilder private var selectedLocationMarker: some View {
         Circle()
             .fill(.tint)
@@ -121,7 +139,7 @@ struct WorkoutMapScene: View {
             .overlay(Circle().stroke(.white, lineWidth: 3))
             .shadow(radius: 2)
     }
-    
+
     @ViewBuilder private var mapStyleMenu: some View {
         Menu {
             Picker("workout_map_style", selection: $mapStyleSelection) {
@@ -135,7 +153,7 @@ struct WorkoutMapScene: View {
                 .tint(.primary)
         }
     }
-    
+
     @ViewBuilder
     private func mapButton<Content: View>(_ content: Content) -> some View {
         if #available(iOS 26.0, *) {
@@ -150,7 +168,7 @@ struct WorkoutMapScene: View {
                 .symbolRenderingMode(.hierarchical)
         }
     }
-    
+
     @ViewBuilder
     private func informationCard() -> some View {
         if !availableChartTypes.isEmpty {
@@ -158,7 +176,7 @@ struct WorkoutMapScene: View {
                 VStack(spacing: .small) {
                     Picker("metric", selection: $selectedChartType) {
                         ForEach(availableChartTypes, id: \.self) { chartType in
-                            Text(chartType.stringKey).tag(chartType)
+                            Text(chartType.localized).tag(chartType)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -175,14 +193,14 @@ struct WorkoutMapScene: View {
             .background { MapOverlayBackground() }
         }
     }
-    
+
     @ViewBuilder private var chartContent: some View {
         if let dateRange {
             switch selectedChartType {
             case .speed:
                 if let sectionedSpeeds {
                     SampleChart(
-                        "speed",
+                        WorkoutChartMetric.speed.localized,
                         unit: userPreferences.safeSpeedUnit(),
                         sectionedSamples: sectionedSpeeds,
                         dateRange: dateRange,
@@ -193,7 +211,7 @@ struct WorkoutMapScene: View {
             case .altitude:
                 if let sectionedAltitudes {
                     SampleChart(
-                        "altitude",
+                        WorkoutChartMetric.altitude.localized,
                         unit: userPreferences.safeAltitudeUnit(),
                         sectionedSamples: sectionedAltitudes,
                         dateRange: dateRange,
@@ -203,19 +221,61 @@ struct WorkoutMapScene: View {
                 }
             case .heartRate:
                 if let sectionedHeartRates {
-                    HeartRateChart(sectionedSamples: sectionedHeartRates, dateRange: dateRange, zoomLevel: zoomLevel, selection: $selectedTimestamp)
+                    HeartRateChart(
+                        sectionedSamples: sectionedHeartRates,
+                        dateRange: dateRange,
+                        zoomLevel: zoomLevel,
+                        selection: $selectedTimestamp
+                    )
                 }
+#if DEBUG
+            case .uncertainty:
+                if let sectionedUncertainty {
+                    SampleChart(
+                        WorkoutChartMetric.uncertainty.localized,
+                        unit: userPreferences.safeAltitudeUnit(),
+                        sectionedSamples: sectionedUncertainty,
+                        dateRange: dateRange,
+                        zoomLevel: zoomLevel,
+                        selection: $selectedTimestamp
+                    )
+                }
+#endif
             }
         }
     }
-    
+
     @ToolbarContentBuilder
     private func toolbarContent() -> some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             mapStyleMenu
         }
+#if DEBUG
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                showDebugOptions = true
+            } label: {
+                Label {
+                    Text(verbatim: "Debug Options")
+                } icon: {
+                    Image(systemName: "ant")
+                }
+            }
+        }
+#endif
     }
-    
+
+#if DEBUG
+    @ViewBuilder
+    private func debugOptions() -> some View {
+        List {
+            Toggle(isOn: $hideRoute) { Text(verbatim: "Hide Route") }
+            Toggle(isOn: $showUncertainty) { Text(verbatim: "Show Uncertainty") }
+        }
+        .presentationDetents([.medium, .large])
+    }
+#endif
+
     @Sendable
     private func loadWorkout() async {
         do {
@@ -260,22 +320,35 @@ struct WorkoutMapScene: View {
                 sourceUnit: .metersPerSecond,
                 destinationUnit: userPreferences.safeSpeedUnit()
             )
+#if DEBUG
+            sectionedUncertainty = if showUncertainty {
+                Calculation.calculateSectionedValues(
+                    from: sectionedRoute,
+                    for: \.horizontalAccuracy,
+                    and: \.timestamp,
+                    sourceUnit: .meters,
+                    destinationUnit: userPreferences.safeAltitudeUnit()
+                )
+            } else {
+                nil
+            }
+#endif
         } catch {
             self.error = error
         }
     }
-    
+
     private struct RouteSection: Identifiable {
         let id: Int
         let active: Bool
         let coordinates: [CLLocationCoordinate2D]
     }
-    
+
     private enum MapStyleSelection: String, CaseIterable, Identifiable, Hashable {
         case standard, hybrid, imagery
-        
+
         var id: String { rawValue }
-        
+
         var titleKey: LocalizedStringKey {
             switch self {
             case .standard: "workout_map_style_standard"
@@ -283,7 +356,7 @@ struct WorkoutMapScene: View {
             case .imagery: "workout_map_style_imagery"
             }
         }
-        
+
         var systemImage: String {
             switch self {
             case .standard: "map"
@@ -291,7 +364,7 @@ struct WorkoutMapScene: View {
             case .imagery: "globe.europe.africa.fill"
             }
         }
-        
+
         var style: MapStyle {
             switch self {
             case .standard: .standard(elevation: .automatic)
