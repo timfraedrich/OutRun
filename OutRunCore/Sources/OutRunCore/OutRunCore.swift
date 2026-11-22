@@ -299,7 +299,7 @@ public class OutRunCore {
         guard let database else { throw OutRunCoreError.notInitialized }
         userPreferences = UserPreferences(preferences: user.preferences)
         let recorder = try await WorkoutRecorder(
-            database: database,
+            persistence: database,
             locationService: .init(),
             altitudeService: config.recordsPreciseAltitude ? .init() : nil,
             stepService: config.recordsSteps ? .init() : nil

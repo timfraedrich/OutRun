@@ -34,8 +34,8 @@ public class WorkoutRecorder {
     private let logger = Logger(category: "WorkoutRecorder")
     private let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: Calendar.current.timeZone)
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
-    private let state: WorkoutRecorderState
-    private let database: Database
+    let state: WorkoutRecorderState
+    private let persistence: any WorkoutRecorderPersistence
     private let locationService: LocationService
     private let altitudeService: AltitudeService?
     private let stepService: StepService?
@@ -62,17 +62,17 @@ public class WorkoutRecorder {
     }
 
     init(
-        database: Database,
+        persistence: any WorkoutRecorderPersistence,
         locationService: LocationService,
         altitudeService: AltitudeService?,
         stepService: StepService?
     ) async throws {
         
         self.state = await .init(
-            user: try await database.fetchUser(),
-            latestWorkoutType: await database.fetchLatestWorkoutType()
+            user: try await persistence.fetchUser(),
+            latestWorkoutType: await persistence.fetchLatestWorkoutType()
         )
-        self.database = database
+        self.persistence = persistence
         self.locationService = locationService
         self.altitudeService = altitudeService
         self.stepService = stepService
@@ -109,7 +109,7 @@ public class WorkoutRecorder {
         
         do {
             let date: Date = .now
-            if let recovered = try await database.recoverUnfinishedWorkout() {
+            if let recovered = try await persistence.recoverUnfinishedWorkout() {
                 try await state.startOrContinue(recovered.workout, on: date, runningPause: recovered.runningPause)
             }
         } catch {
@@ -142,7 +142,7 @@ public class WorkoutRecorder {
         Task { [logger, weak self] in
             let (userStream, task): (AsyncThrowingStream<RawUser?, Error>, Task<Void, Never>)
             do {
-                guard let database = self?.database else { throw WorkoutRecorderError.notInitialized }
+                guard let database = self?.persistence else { throw WorkoutRecorderError.notInitialized }
                 (userStream, task) = try await database.userStream()
             } catch {
                 logger.fault("Could not start streaming user updates: \((error as CustomDebugStringConvertible).debugDescription)")
@@ -165,27 +165,32 @@ public class WorkoutRecorder {
         return Task { [weak self] in
             for await location in locationStream where !Task.isCancelled {
                 guard let self else { return }
-                do {
-                    let (identifier, sample, pause, runningPauseChanged) = try await processLocation(location)
-                    guard let identifier else { continue }
-                    if let sample {
-                        try await database.addRouteSample(
-                            sample,
-                            toWorkoutWith: identifier,
-                            updatedDistance: state.distance,
-                            updatedEnergy: state.energy,
-                            updatedRepetitions: stepService?.stepCount
-                        )
-                        let formattedTimestamp = sample.timestamp.formatted(dateFormat)
-                        logger.info("Added sample for \(formattedTimestamp) to route.")
-                    }
-                    if pause != nil || runningPauseChanged {
-                        try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
-                    }
-                } catch {
-                    logger.error("Failed to process location: \((error as CustomDebugStringConvertible).debugDescription).")
-                }
+                await process(location)
             }
+        }
+    }
+
+    /// Processes a location of the location service and persists the resulting changes of the workout currently being recorded.
+    func process(_ location: CLLocation?) async {
+        do {
+            let (identifier, sample, pause, runningPauseChanged) = try await processLocation(location)
+            guard let identifier else { return }
+            if let sample {
+                try await persistence.addRouteSample(
+                    sample,
+                    toWorkoutWith: identifier,
+                    updatedDistance: state.distance,
+                    updatedEnergy: state.energy,
+                    updatedRepetitions: stepService?.stepCount
+                )
+                let formattedTimestamp = sample.timestamp.formatted(dateFormat)
+                logger.info("Added sample for \(formattedTimestamp, privacy: .public) to route.")
+            }
+            if pause != nil || runningPauseChanged {
+                try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
+            }
+        } catch {
+            logger.error("Failed to process location: \((error as CustomDebugStringConvertible).debugDescription, privacy: .public).")
         }
     }
     
@@ -204,7 +209,7 @@ public class WorkoutRecorder {
     /// Persists the ended pause together with the pause running at the time of the call.
     @BackgroundActor
     private func updatePauses(ofWorkoutWith identifier: UUID, endedPause: RawWorkoutPause?) async throws {
-        try await database.updatePauses(ofWorkoutWith: identifier, endedPause: endedPause, runningPause: state.runningPause)
+        try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: endedPause, runningPause: state.runningPause)
     }
     
     private func startLocationServiceStatusUpdates() -> Task<Void, Never> {
@@ -292,7 +297,7 @@ public class WorkoutRecorder {
         do {
             try await checkStartingConditions()
             let date: Date = .now
-            let workout = try await database.initializeWorkout(with: state.workoutType, startDate: date)
+            let workout = try await persistence.initializeWorkout(with: state.workoutType, startDate: date)
             try state.startOrContinue(workout, on: date)
             logger.info("Started recording of a new workout.")
         } catch {
@@ -307,7 +312,7 @@ public class WorkoutRecorder {
         do {
             try await checkStartingConditions()
             let date: Date = .now
-            let workout = try await database.continueWorkout(with: identifier, continueDate: date)
+            let workout = try await persistence.continueWorkout(with: identifier, continueDate: date)
             try state.startOrContinue(workout, on: date)
             logger.info("Continued recording of workout with identifier \(identifier).")
         } catch {
@@ -357,9 +362,9 @@ public class WorkoutRecorder {
             let (pause, distance) = try state.end(on: date)
             let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
             if let pause {
-                try await database.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
+                try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
             }
-            let workout = try await database.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
+            let workout = try await persistence.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
             if workout == nil {
                 logger.info("Ended workout recording and discarded data.")
             } else {
@@ -380,7 +385,7 @@ public class WorkoutRecorder {
         do {
             guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
             _ = try state.end(on: .now)
-            try await database.delete(workoutWithIdentifier: identifier)
+            try await persistence.delete(workoutWithIdentifier: identifier)
             logger.info("Discarded workout with identifier \(identifier).")
         } catch {
             logger.error("Failed to discard workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
@@ -422,7 +427,7 @@ public class WorkoutRecorder {
         state.changeWorkoutType(to: type)
         guard let identifier = state.workoutIdentifier else { return }
         do {
-            try await database.changeWorkoutType(ofWorkoutWith: identifier, to: type, updatedEnergy: state.energy)
+            try await persistence.changeWorkoutType(ofWorkoutWith: identifier, to: type, updatedEnergy: state.energy)
             logger.info("Changed type of workout with identifier \(identifier) to \(type.debugDescription).")
         } catch {
             state.changeWorkoutType(to: oldType)
