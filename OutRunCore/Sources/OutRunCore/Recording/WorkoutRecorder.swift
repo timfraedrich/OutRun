@@ -34,6 +34,7 @@ public class WorkoutRecorder {
     private let logger = Logger(category: "WorkoutRecorder")
     private let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: Calendar.current.timeZone)
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+    @BackgroundActor @ObservationIgnored private var lastOperation: Task<Void, Never>?
     let state: WorkoutRecorderState
     private let persistence: any WorkoutRecorderPersistence
     private let locationService: LocationService
@@ -107,14 +108,36 @@ public class WorkoutRecorder {
             logger.critical("Failed to transition state to idle status: \((error as CustomDebugStringConvertible).debugDescription).")
         }
         
-        do {
-            let date: Date = .now
-            if let recovered = try await persistence.recoverUnfinishedWorkout() {
-                try await state.startOrContinue(recovered.workout, on: date, runningPause: recovered.runningPause)
-            }
-        } catch {
-            logger.error("Failed to recover unfinished workout: \((error as CustomDebugStringConvertible).debugDescription).")
+        await recoverUnfinishedWorkout()
+    }
+    
+    /// Runs the operation once every operation enqueued before it has completed, so that changes of ``state`` are persisted in the order
+    /// they happened and no change happens while the writes of an earlier one are pending.
+    /// - note: The operation keeps whatever it captures alive until it has run.
+    /// - throws: The returned task throws the error of the operation.
+    @BackgroundActor
+    private func enqueue<T: Sendable>(_ operation: @BackgroundActor @escaping () async throws -> T) -> Task<T, Error> {
+        let previousOperation = lastOperation
+        let task = Task { @BackgroundActor in
+            await previousOperation?.value
+            return try await operation()
         }
+        lastOperation = Task { _ = await task.result }
+        return task
+    }
+    
+    @BackgroundActor
+    private func recoverUnfinishedWorkout() async {
+        _ = await enqueue { [self] in
+            do {
+                let date: Date = .now
+                if let recovered = try await persistence.recoverUnfinishedWorkout() {
+                    try state.startOrContinue(recovered.workout, on: date, runningPause: recovered.runningPause)
+                }
+            } catch {
+                logger.error("Failed to recover unfinished workout: \((error as CustomDebugStringConvertible).debugDescription).")
+            }
+        }.result
     }
     
     @BackgroundActor
@@ -170,40 +193,35 @@ public class WorkoutRecorder {
         }
     }
 
-    /// Processes a location of the location service and persists the resulting changes of the workout currently being recorded.
+    /// Processes a location of the location service and persists the resulting changes of the workout currently being recorded, in
+    /// order with the other operations changing the recording state.
+    /// - note: Returns once the changes are persisted or persisting them failed.
     func process(_ location: CLLocation?) async {
-        do {
-            let (identifier, sample, pause, runningPauseChanged) = try await processLocation(location)
-            guard let identifier else { return }
-            if let sample {
-                try await persistence.addRouteSample(
-                    sample,
-                    toWorkoutWith: identifier,
-                    updatedDistance: state.distance,
-                    updatedEnergy: state.energy,
-                    updatedRepetitions: stepService?.stepCount
-                )
-                let formattedTimestamp = sample.timestamp.formatted(dateFormat)
-                logger.info("Added sample for \(formattedTimestamp, privacy: .public) to route.")
+        _ = await enqueue { [self] in
+            do {
+                let previousRunningPause = state.runningPause
+                let (sample, pause) = try state.processLocation(location, with: altitudeService?.altitude)
+                guard let identifier = state.workoutIdentifier else { return }
+                let runningPause = state.runningPause
+                let (distance, energy, repetitions) = (state.distance, state.energy, stepService?.stepCount)
+                if let sample {
+                    try await persistence.addRouteSample(
+                        sample,
+                        toWorkoutWith: identifier,
+                        updatedDistance: distance,
+                        updatedEnergy: energy,
+                        updatedRepetitions: repetitions
+                    )
+                    let formattedTimestamp = sample.timestamp.formatted(dateFormat)
+                    logger.info("Added sample for \(formattedTimestamp, privacy: .public) to route.")
+                }
+                if pause != nil || runningPause != previousRunningPause {
+                    try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: runningPause)
+                }
+            } catch {
+                logger.error("Failed to process location: \((error as CustomDebugStringConvertible).debugDescription, privacy: .public).")
             }
-            if pause != nil || runningPauseChanged {
-                try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
-            }
-        } catch {
-            logger.error("Failed to process location: \((error as CustomDebugStringConvertible).debugDescription, privacy: .public).")
-        }
-    }
-    
-    @BackgroundActor
-    private func processLocation(_ location: CLLocation?) throws -> (
-        identifier: UUID?,
-        sample: RawWorkoutRouteDataSample?,
-        pause: RawWorkoutPause?,
-        runningPauseChanged: Bool
-    ) {
-        let previousRunningPause = state.runningPause
-        let (sample, pause) = try state.processLocation(location, with: altitudeService?.altitude)
-        return (state.workoutIdentifier, sample, pause, state.runningPause != previousRunningPause)
+        }.result
     }
 
     /// Persists the ended pause together with the pause running at the time of the call.
@@ -294,31 +312,35 @@ public class WorkoutRecorder {
     /// - throws: This method fails if this class has not been initialized or is currently in a failed or recording state.
     @BackgroundActor
     public func startRecording() async throws {
-        do {
-            try await checkStartingConditions()
-            let date: Date = .now
-            let workout = try await persistence.initializeWorkout(with: state.workoutType, startDate: date)
-            try state.startOrContinue(workout, on: date)
-            logger.info("Started recording of a new workout.")
-        } catch {
-            logger.error("Failed to start recording of a new workout: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        try await enqueue { [self] in
+            do {
+                try await checkStartingConditions()
+                let date: Date = .now
+                let workout = try await persistence.initializeWorkout(with: state.workoutType, startDate: date)
+                try state.startOrContinue(workout, on: date)
+                logger.info("Started recording of a new workout.")
+            } catch {
+                logger.error("Failed to start recording of a new workout: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
+            }
+        }.value
     }
     
     /// Continues the recording process for a workout that has previously been ended.
     @BackgroundActor
     public func continueRecording(with identifier: UUID) async throws {
-        do {
-            try await checkStartingConditions()
-            let date: Date = .now
-            let workout = try await persistence.continueWorkout(with: identifier, continueDate: date)
-            try state.startOrContinue(workout, on: date)
-            logger.info("Continued recording of workout with identifier \(identifier).")
-        } catch {
-            logger.error("Failed to contnue recording: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        try await enqueue { [self] in
+            do {
+                try await checkStartingConditions()
+                let date: Date = .now
+                let workout = try await persistence.continueWorkout(with: identifier, continueDate: date)
+                try state.startOrContinue(workout, on: date)
+                logger.info("Continued recording of workout with identifier \(identifier).")
+            } catch {
+                logger.error("Failed to contnue recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
+            }
+        }.value
     }
     
     /// Pauses the recording process to be resumed in the near future.
@@ -326,29 +348,33 @@ public class WorkoutRecorder {
     /// - note: Data will be collected even while paused, but ignored in the statistic calculation.
     @BackgroundActor
     public func pauseRecording() async throws {
-        do {
-            guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            let pause = try state.pause(on: .now)
-            try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
-            logger.info("Paused active workout recording.")
-        } catch {
-            logger.error("Failed to pause active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        try await enqueue { [self] in
+            do {
+                guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
+                let pause = try state.pause(on: .now)
+                try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
+                logger.info("Paused active workout recording.")
+            } catch {
+                logger.error("Failed to pause active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
+            }
+        }.value
     }
     
     /// Resumes the recording process after being paused through ``pauseRecording()``.
     @BackgroundActor
     public func resumeRecording() async throws {
-        do {
-            guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            let pause = try state.resume(on: .now)
-            try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
-            logger.info("Resumed active workout recording.")
-        } catch {
-            logger.error("Failed to resume active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        try await enqueue { [self] in
+            do {
+                guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
+                let pause = try state.resume(on: .now)
+                try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
+                logger.info("Resumed active workout recording.")
+            } catch {
+                logger.error("Failed to resume active workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
+            }
+        }.value
     }
     
     /// Ends the recording process and resets the workout recorder for the next recording.
@@ -356,25 +382,27 @@ public class WorkoutRecorder {
     /// - throws: If this class is currently not recording a workout.
     @BackgroundActor
     public func endRecording() async throws -> RawWorkout? {
-        do {
-            guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            let date: Date = .now
-            let (pause, distance) = try state.end(on: date)
-            let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
-            if let pause {
-                try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
+        try await enqueue { [self] in
+            do {
+                guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
+                let date: Date = .now
+                let (pause, distance) = try state.end(on: date)
+                let energy = Calculation.calculateBurnedEnergy(weight: state.user.weight, distance: distance, workoutType: state.workoutType)
+                if let pause {
+                    try await persistence.updatePauses(ofWorkoutWith: identifier, endedPause: pause, runningPause: nil)
+                }
+                let workout = try await persistence.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
+                if workout == nil {
+                    logger.info("Ended workout recording and discarded data.")
+                } else {
+                    logger.info("Ended workout recording for workout with identifier \(identifier).")
+                }
+                return workout
+            } catch {
+                logger.error("Failed to end workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
             }
-            let workout = try await persistence.finalizeWorkout(with: identifier, endDate: date, distance: distance, energy: energy)
-            if workout == nil {
-                logger.info("Ended workout recording and discarded data.")
-            } else {
-                logger.info("Ended workout recording for workout with identifier \(identifier).")
-            }
-            return workout
-        } catch {
-            logger.error("Failed to end workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        }.value
     }
 
     /// Discards the workout currently being recorded by ending the recording process and reseting the workout recorder for the next
@@ -382,15 +410,17 @@ public class WorkoutRecorder {
     /// - throws: If this class is currently not recording a workout.
     @BackgroundActor
     public func discardRecording() async throws {
-        do {
-            guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-            _ = try state.end(on: .now)
-            try await persistence.delete(workoutWithIdentifier: identifier)
-            logger.info("Discarded workout with identifier \(identifier).")
-        } catch {
-            logger.error("Failed to discard workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
-            throw error
-        }
+        try await enqueue { [self] in
+            do {
+                guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
+                _ = try state.end(on: .now)
+                try await persistence.delete(workoutWithIdentifier: identifier)
+                logger.info("Discarded workout with identifier \(identifier).")
+            } catch {
+                logger.error("Failed to discard workout recording: \((error as CustomDebugStringConvertible).debugDescription).")
+                throw error
+            }
+        }.value
     }
 
     /// Requests the specified permission if not already sufficiently granted.
@@ -423,16 +453,18 @@ public class WorkoutRecorder {
     /// - throws: Throws if a workout is currently running and modifying it in the database fails.
     @BackgroundActor
     public func changeWorkoutType(to type: WorkoutType) async throws {
-        let oldType = state.workoutType
-        state.changeWorkoutType(to: type)
-        guard let identifier = state.workoutIdentifier else { return }
-        do {
-            try await persistence.changeWorkoutType(ofWorkoutWith: identifier, to: type, updatedEnergy: state.energy)
-            logger.info("Changed type of workout with identifier \(identifier) to \(type.debugDescription).")
-        } catch {
-            state.changeWorkoutType(to: oldType)
-            let description = (error as CustomDebugStringConvertible).debugDescription
-            logger.error("Failed to update type of workout with identifier \(identifier) to \(type.debugDescription): \(description).")
-        }
+        try await enqueue { [self] in
+            let oldType = state.workoutType
+            state.changeWorkoutType(to: type)
+            guard let identifier = state.workoutIdentifier else { return }
+            do {
+                try await persistence.changeWorkoutType(ofWorkoutWith: identifier, to: type, updatedEnergy: state.energy)
+                logger.info("Changed type of workout with identifier \(identifier) to \(type.debugDescription).")
+            } catch {
+                state.changeWorkoutType(to: oldType)
+                let description = (error as CustomDebugStringConvertible).debugDescription
+                logger.error("Failed to update type of workout with identifier \(identifier) to \(type.debugDescription): \(description).")
+            }
+        }.value
     }
 }
