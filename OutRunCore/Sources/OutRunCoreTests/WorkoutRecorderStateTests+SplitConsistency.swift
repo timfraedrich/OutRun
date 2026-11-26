@@ -105,7 +105,7 @@ extension WorkoutRecorderStateTests {
         )
         let routeDistance = distance(alongSteps: 0, 1) + distance(alongSteps: 3, 4)
         let events = try walk(recording, from: 100, at: 21, count: 110)
-        #expect(recording.state.distance > 2_000)
+        expectMatchingDistances(recording)
         expectEvents(events, [.splitCompleted(at: 1000, duration: 5 + (1000 - routeDistance) / 10)])
         expectMatchingSplits(recording, splitDistance: 1000)
     }

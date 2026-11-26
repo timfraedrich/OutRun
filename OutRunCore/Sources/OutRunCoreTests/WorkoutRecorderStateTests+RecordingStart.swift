@@ -190,9 +190,13 @@ extension WorkoutRecorderStateTests {
         expectMatchingDistances(recording)
     }
 
-    @Test("A continued workout keeps its stored distance", arguments: [true, false])
-    func continuedWorkoutKeepsStoredDistance(interruptedByUser: Bool) throws {
+    /// The stored distance of an edited or imported workout may differ from its route, but the splits follow the route, so the live
+    /// distance has to as well.
+    @Test("A continued workout starts from the distance of its route", arguments: [true, false])
+    func continuedDistanceFollowsRoute(interruptedByUser: Bool) throws {
         let recording = try makeContinuedRecording(interruptedByUser: interruptedByUser, continueOffset: 20, storedDistance: 1_000)
-        #expect(recording.state.distance == 1_000)
+        expectDistance(recording.state.distance, distance(alongSteps: 0, 1) + distance(alongSteps: 3, 4))
+        try run(recording, from: 5, at: 21, count: 3)
+        expectMatchingDistances(recording)
     }
 }

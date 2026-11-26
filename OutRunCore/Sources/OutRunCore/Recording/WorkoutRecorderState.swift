@@ -133,14 +133,16 @@ class WorkoutRecorderState {
         }
     }
 
+    /// The distance is recalculated from the route and pauses of the workout, like the splits, and only taken from the workout if it has no
+    /// route.
     /// - parameter runningPause: The pause that was running when the recording process of a recovered workout was terminated. The recording
-    /// continues paused from its start date and the distance is recalculated from the route and pauses of the workout.
+    /// continues paused from its start date.
     func startOrContinue(_ workout: RawWorkout, on date: Date, runningPause: RunningPause? = nil) throws(WorkoutRecorderError) {
         try checkStatus()
         guard case .idle = status else { throw .alreadyRecording }
         workoutIdentifier = workout.id
         workoutType = workout.type
-        distance = workout.distance
+        distance = Calculation.calculateDistance(from: workout.route, and: workout.pauses) ?? workout.distance
         lastStartDate = date
         lastResumeDate = date
         lastLocation = nil
