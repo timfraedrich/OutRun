@@ -30,9 +30,9 @@ struct WorkoutRecorderTests {
 
     /// Roughly 11 meters in latitude.
     private let step: CLLocationDegrees = 0.0001
-    /// How long to wait for a call that must not happen while another one is held. Without anything preventing it, such a call
-    /// happens within a few milliseconds.
-    private let forbiddenCallWait: Duration = .milliseconds(300)
+    /// How long to wait for a call that must not happen while another one is held, or for an event that must not be yielded. Without
+    /// anything preventing it, such a call or event happens within a few milliseconds.
+    let forbiddenCallWait: Duration = .milliseconds(300)
 
     // MARK: Races
 
@@ -331,7 +331,7 @@ struct WorkoutRecorderTests {
 
     // MARK: Helpers
 
-    private func location(steps: Double, at offset: TimeInterval, after startDate: Date, speed: CLLocationSpeed = 3) -> CLLocation {
+    func location(steps: Double, at offset: TimeInterval, after startDate: Date, speed: CLLocationSpeed = 3) -> CLLocation {
         CLLocation(
             coordinate: .init(latitude: steps * step, longitude: 0),
             altitude: 0,
@@ -343,7 +343,7 @@ struct WorkoutRecorderTests {
         )
     }
 
-    private func date(_ offset: TimeInterval, after startDate: Date) -> Date {
+    func date(_ offset: TimeInterval, after startDate: Date) -> Date {
         startDate.addingTimeInterval(offset)
     }
 
@@ -394,7 +394,7 @@ struct WorkoutRecorderTests {
     // MARK: - Fixture
 
     @MainActor
-    private struct Fixture {
+    struct Fixture {
 
         let persistence: MockRecorderPersistence
         let recorder: WorkoutRecorder

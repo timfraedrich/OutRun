@@ -104,7 +104,7 @@ extension WorkoutRecorderStateTests {
         #expect(result.pause == nil)
         #expect(state.status == .paused(manual: true))
 
-        let manualPause = try state.resume(on: date(10))
+        let manualPause = try state.resume(on: date(10)).pause
         #expect(manualPause?.startDate == date(3))
         #expect(manualPause?.userInitiated == true)
         #expect(state.status == .paused(manual: false))
@@ -162,7 +162,7 @@ extension WorkoutRecorderStateTests {
         let state = try makeState()
         try run(state, from: 0, at: 1, count: 2)
         _ = try state.pause(on: date(10))
-        let pause = try state.resume(on: date(8))
+        let pause = try state.resume(on: date(8)).pause
         #expect(pause?.startDate == date(10))
         #expect(pause?.endDate == date(10))
         #expect(state.status == .recording)

@@ -62,6 +62,10 @@ public class WorkoutRecorder {
         neededPermissions.filter { !permissionStatuses[$0, default: .undetermined].isSufficient }
     }
 
+    @ObservationIgnored private let eventStream = AsyncStream.makeStream(of: WorkoutRecorderEvent.self, bufferingPolicy: .unbounded)
+
+    public var events: AsyncStream<WorkoutRecorderEvent> { eventStream.stream }
+
     init(
         persistence: any WorkoutRecorderPersistence,
         locationService: LocationService,
@@ -193,14 +197,15 @@ public class WorkoutRecorder {
         }
     }
 
-    /// Processes a location of the location service and persists the resulting changes of the workout currently being recorded, in
-    /// order with the other operations changing the recording state.
-    /// - note: Returns once the changes are persisted or persisting them failed.
+    /// Processes a location of the location service, persists the resulting changes of the workout currently being recorded and then yields
+    /// the resulting events to ``events``, in order with the other operations changing the recording state.
+    /// - note: Returns once the changes are persisted or persisting them failed. The events are yielded in either case.
     func process(_ location: CLLocation?) async {
         _ = await enqueue { [self] in
             do {
                 let previousRunningPause = state.runningPause
-                let (sample, pause) = try state.processLocation(location, with: altitudeService?.altitude)
+                let (sample, pause, events) = try state.processLocation(location, with: altitudeService?.altitude)
+                defer { events.forEach { eventStream.continuation.yield($0) } }
                 guard let identifier = state.workoutIdentifier else { return }
                 let runningPause = state.runningPause
                 let (distance, energy, repetitions) = (state.distance, state.energy, stepService?.stepCount)
@@ -347,13 +352,15 @@ public class WorkoutRecorder {
     /// Pauses the recording process to be resumed in the near future.
     /// - throws: If the transition to a manually paused state fails, because no workout is being recorded or it is already manually paused,
     /// or if persisting the pause fails.
-    /// - note: Data will be collected even while paused, but ignored in the statistic calculation.
+    /// - note: Data will be collected even while paused, but ignored in the statistic calculation. The resulting events are yielded to
+    /// ``events`` once persisting the pause completed or failed.
     @BackgroundActor
     public func pauseRecording() async throws {
         try await enqueue { [self] in
             do {
                 guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-                let pause = try state.pause(on: .now)
+                let (pause, events) = try state.pause(on: .now)
+                defer { events.forEach { eventStream.continuation.yield($0) } }
                 try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
                 logger.info("Paused active workout recording.")
             } catch {
@@ -364,12 +371,14 @@ public class WorkoutRecorder {
     }
     
     /// Resumes the recording process after being paused through ``pauseRecording()``.
+    /// - note: The resulting events are yielded to ``events`` once persisting the ended pause completed or failed.
     @BackgroundActor
     public func resumeRecording() async throws {
         try await enqueue { [self] in
             do {
                 guard let identifier = state.workoutIdentifier else { throw WorkoutRecorderError.notRecording }
-                let pause = try state.resume(on: .now)
+                let (pause, events) = try state.resume(on: .now)
+                defer { events.forEach { eventStream.continuation.yield($0) } }
                 try await updatePauses(ofWorkoutWith: identifier, endedPause: pause)
                 logger.info("Resumed active workout recording.")
             } catch {

@@ -25,7 +25,7 @@ extension WorkoutRecorderStateTests {
 
     /// Starts recording a workout as returned by recovering it on `recoveryOffset` after the recording process was terminated: a route
     /// with one step on each side of a pause, a `storedDistance` that may be outdated and the pause that was running when terminated.
-    private func makeRecoveredRecording(
+    func makeRecoveredRecording(
         pauseAutomatically: Bool = false,
         runningPause: RunningPause,
         recoveryOffset: TimeInterval,
@@ -61,7 +61,7 @@ extension WorkoutRecorderStateTests {
         )
     }
 
-    private func expectPause(
+    func expectPause(
         _ pause: RawWorkoutPause?,
         from startDate: Date,
         to endDate: Date,

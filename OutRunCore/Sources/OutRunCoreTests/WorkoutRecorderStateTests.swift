@@ -45,7 +45,12 @@ struct WorkoutRecorderStateTests {
         if let locationBeforeStart {
             _ = try state.processLocation(locationBeforeStart, with: nil)
         }
-        let workout = RawWorkout(
+        try state.startOrContinue(makeWorkout(type: type), on: startDate)
+        return state
+    }
+
+    func makeWorkout(type: WorkoutType = .running) -> RawWorkout {
+        RawWorkout(
             id: .init(),
             type: type,
             distance: .zero,
@@ -60,8 +65,6 @@ struct WorkoutRecorderStateTests {
             lastEditDate: startDate,
             source: .native
         )
-        try state.startOrContinue(workout, on: startDate)
-        return state
     }
 
     func location(

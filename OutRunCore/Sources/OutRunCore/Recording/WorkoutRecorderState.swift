@@ -184,12 +184,12 @@ class WorkoutRecorderState {
         try transition(to: .paused(manual: runningPause.userInitiated))
     }
     
-    func pause(on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
-        try pause(manual: true, on: date)
+    func pause(on date: Date) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
+        (try pause(manual: true, on: date), [])
     }
     
-    func resume(on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
-        try resume(manual: true, on: date)
+    func resume(on date: Date) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
+        (try resume(manual: true, on: date), [])
     }
     
     /// - returns: The running pause to persist, if any, and the final distance of the workout.
@@ -231,22 +231,22 @@ class WorkoutRecorderState {
     func processLocation(
         _ location: CLLocation?,
         with altitude: AltitudeService.AltitudeSample?
-    ) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?) {
-        if let lastStartDate, let location, location.timestamp < lastStartDate { return (nil, nil) }
+    ) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
+        if let lastStartDate, let location, location.timestamp < lastStartDate { return (nil, nil, []) }
         lastLocation = location
         guard status.isCollectingData,
               let location,
               location.timestamp > lastRecordedLocation?.timestamp ?? .distantPast,
               location.horizontalAccuracy >= .zero,
               location.horizontalAccuracy < userPreferences.requiredGPSAccuracy
-        else { return (nil, nil) }
+        else { return (nil, nil, []) }
         let pause = try updateAutomaticPause(basedOn: location)
         if let lastRecordedLocation {
             let distanceSinceLastSample = location.distance(from: lastRecordedLocation)
             let durationSinceLastSample = lastRecordedLocation.timestamp.distance(to: location.timestamp)
             guard durationSinceLastSample >= Self.minimumTimeDifference
                     && (distanceSinceLastSample > Self.minimumDistance || durationSinceLastSample > Self.maximumTimeDifference)
-            else { return (nil, pause) }
+            else { return (nil, pause, []) }
         }
         var sample = RawWorkoutRouteDataSample(from: location)
         refineSample(&sample, with: altitude)
@@ -254,7 +254,7 @@ class WorkoutRecorderState {
         if let lastRecordedLocation { recordStep(from: lastRecordedLocation, to: location) }
         lastRecordedLocation = location
         interruptingPauses.removeAll { $0.endDate <= location.timestamp }
-        return (sample, pause)
+        return (sample, pause, [])
     }
     
     // MARK: Private

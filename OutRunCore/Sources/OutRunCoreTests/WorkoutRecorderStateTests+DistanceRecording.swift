@@ -25,6 +25,8 @@ extension WorkoutRecorderStateTests {
 
     /// Drives a ``WorkoutRecorderState`` and keeps the samples and pauses it returns, as they are persisted, to compare its live and final
     /// distance with ``Calculation/calculateDistance(from:and:)``. A running pause is included as if it ended at the latest location.
+    /// The events returned are kept, to compare them with one event per change of the paused state, tracked from the statuses observed,
+    /// the locations confirming an automatic pause and the taps.
     @BackgroundActor
     final class DistanceRecording {
 
@@ -33,6 +35,10 @@ extension WorkoutRecorderStateTests {
         private(set) var route: [RawWorkoutRouteDataSample] = []
         private(set) var pauses: [RawWorkoutPause] = []
         private(set) var mismatches: [String] = []
+        private(set) var events: [WorkoutRecorderEvent] = []
+        private(set) var expectedEvents: [WorkoutRecorderEvent] = []
+        /// Whether a manual pause or a confirmed automatic pause is running.
+        private var isPaused: Bool
         private var runningPauseStart: Date?
         private var lastPauseStateChangeDate: Date
         private var latestTimestamp: Date
@@ -53,6 +59,7 @@ extension WorkoutRecorderStateTests {
             self.runningPauseStart = runningPauseStart
             self.lastPauseStateChangeDate = recordingStartDate ?? startDate
             self.latestTimestamp = recordingStartDate ?? startDate
+            self.isPaused = state.status.isPaused
             check(state.distance, against: expectedDistance, at: "start")
         }
 
@@ -66,12 +73,17 @@ extension WorkoutRecorderStateTests {
         }
 
         @discardableResult
-        func process(_ location: CLLocation) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?) {
+        func process(
+            _ location: CLLocation
+        ) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
             let previousStatus = state.status
             let result = try state.processLocation(location, with: nil)
             if let sample = result.sample { route.append(sample) }
             if let pause = result.pause { pauses.append(pause) }
             latestTimestamp = max(latestTimestamp, location.timestamp)
+            if previousStatus == .paused(manual: false), let runningPauseStart, runningPauseStart.distance(to: location.timestamp) >= 5 {
+                changePausedState(to: true, on: runningPauseStart)
+            }
             if previousStatus == .recording, state.status == .paused(manual: false) {
                 let pauseStart = max(location.timestamp, lastPauseStateChangeDate)
                 runningPauseStart = pauseStart
@@ -79,23 +91,31 @@ extension WorkoutRecorderStateTests {
             } else if previousStatus == .paused(manual: false), state.status == .recording {
                 runningPauseStart = nil
                 lastPauseStateChangeDate = max(location.timestamp, lastPauseStateChangeDate)
+                changePausedState(to: false, on: lastPauseStateChangeDate)
             }
+            events += result.events
             check(state.distance, against: expectedDistance, at: "location at \(offset(of: location.timestamp)) s")
             return result
         }
 
         func pause(on date: Date) throws {
             let pauseStart = max(date, lastPauseStateChangeDate)
-            if let pause = try state.pause(on: date) { pauses.append(pause) }
+            let result = try state.pause(on: date)
+            if let pause = result.pause { pauses.append(pause) }
+            events += result.events
+            changePausedState(to: true, on: pauseStart)
             runningPauseStart = pauseStart
             lastPauseStateChangeDate = pauseStart
         }
 
         func resume(on date: Date) throws {
             let resumeDate = max(date, lastPauseStateChangeDate)
-            if let pause = try state.resume(on: date) { pauses.append(pause) }
+            let result = try state.resume(on: date)
+            if let pause = result.pause { pauses.append(pause) }
+            events += result.events
             runningPauseStart = state.status == .paused(manual: false) ? resumeDate : nil
             lastPauseStateChangeDate = resumeDate
+            if state.status == .recording { changePausedState(to: false, on: resumeDate) }
         }
 
         @discardableResult
@@ -105,6 +125,12 @@ extension WorkoutRecorderStateTests {
             runningPauseStart = nil
             check(result.distance, against: expectedDistance, at: "end at \(offset(of: date)) s")
             return result.distance
+        }
+
+        private func changePausedState(to isPaused: Bool, on date: Date) {
+            guard isPaused != self.isPaused else { return }
+            self.isPaused = isPaused
+            expectedEvents.append(isPaused ? .paused(since: date) : .resumed(at: date))
         }
 
         private func check(_ distance: Double, against expectedDistance: Double, at moment: String) {
