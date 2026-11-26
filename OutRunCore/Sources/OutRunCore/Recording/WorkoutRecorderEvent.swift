@@ -19,11 +19,12 @@
 import Foundation
 
 /// A change of the paused state of the workout being recorded, worth announcing to the user. The recording is paused while a manual pause
-/// runs or a confirmed automatic pause runs, so `paused` and `resumed` alternate, starting with `paused`.
+/// runs or a confirmed automatic pause runs, so within one recording `paused` and `resumed` alternate. A recovered workout with a running
+/// pause starts paused, so its first event is `resumed`. Ending a recording emits nothing.
 public enum WorkoutRecorderEvent: Equatable, Sendable {
 
-    /// The recording became paused, dated at the start of the pause.
+    /// The recording became paused, dated at the start of the paused state.
     case paused(since: Date)
-    /// The recording stopped being paused, dated at the end of the last pause.
+    /// The recording stopped being paused, dated at the end of the paused state.
     case resumed(at: Date)
 }

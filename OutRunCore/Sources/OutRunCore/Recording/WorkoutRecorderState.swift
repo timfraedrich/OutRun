@@ -53,12 +53,15 @@ class WorkoutRecorderState {
     private var baseAltitude: Double?
     private var manuallyPausedSince: Date?
     private var automaticallyPausedSince: Date?
+    /// Whether the running automatic pause lasted long enough to pause the recording, continues after a manual resume or was restored.
+    private var isAutomaticPauseConfirmed = false
     private var lastPauseStateChangeDate: Date?
     /// The stored and returned pauses that can still interrupt the step from the last recorded location to the next one.
     private var interruptingPauses: [RawWorkoutPause] = []
     /// The steps only excluded from the distance by the running automatic pause, added back if that pause gets discarded.
     private var stepsDuringDiscardablePause: [Step] = []
     private var discardablePauseStart: Date? { manuallyPausedSince == nil ? automaticallyPausedSince : nil }
+    private var isInPausedState: Bool { manuallyPausedSince != nil || (automaticallyPausedSince != nil && isAutomaticPauseConfirmed) }
 
     private(set) var route: [CLLocationCoordinate2D] = []
     
@@ -173,6 +176,7 @@ class WorkoutRecorderState {
             manuallyPausedSince = runningPause.startDate
         } else {
             automaticallyPausedSince = runningPause.startDate
+            isAutomaticPauseConfirmed = true
             stepsDuringDiscardablePause = zip(sortedRoute, sortedRoute.dropFirst()).compactMap { previousSample, sample in
                 guard runningPause.startDate < sample.timestamp, !workout.pauses.contains(where: { pause in
                     pause.interrupts(stepFrom: previousSample.timestamp, to: sample.timestamp)
@@ -185,11 +189,11 @@ class WorkoutRecorderState {
     }
     
     func pause(on date: Date) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
-        (try pause(manual: true, on: date), [])
+        try pause(manual: true, on: date)
     }
     
     func resume(on date: Date) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
-        (try resume(manual: true, on: date), [])
+        try resume(manual: true, on: date)
     }
     
     /// - returns: The running pause to persist, if any, and the final distance of the workout.
@@ -217,6 +221,7 @@ class WorkoutRecorderState {
         baseAltitude = nil
         manuallyPausedSince = nil
         automaticallyPausedSince = nil
+        isAutomaticPauseConfirmed = false
         lastPauseStateChangeDate = nil
         interruptingPauses.removeAll()
         stepsDuringDiscardablePause.removeAll()
@@ -234,19 +239,20 @@ class WorkoutRecorderState {
     ) throws -> (sample: RawWorkoutRouteDataSample?, pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
         if let lastStartDate, let location, location.timestamp < lastStartDate { return (nil, nil, []) }
         lastLocation = location
-        guard status.isCollectingData,
-              let location,
-              location.timestamp > lastRecordedLocation?.timestamp ?? .distantPast,
+        guard status.isCollectingData, let location else { return (nil, nil, []) }
+        var events = confirmAutomaticPause(basedOn: location)
+        guard location.timestamp > lastRecordedLocation?.timestamp ?? .distantPast,
               location.horizontalAccuracy >= .zero,
               location.horizontalAccuracy < userPreferences.requiredGPSAccuracy
-        else { return (nil, nil, []) }
-        let pause = try updateAutomaticPause(basedOn: location)
+        else { return (nil, nil, events) }
+        let (pause, pauseEvents) = try updateAutomaticPause(basedOn: location)
+        events += pauseEvents
         if let lastRecordedLocation {
             let distanceSinceLastSample = location.distance(from: lastRecordedLocation)
             let durationSinceLastSample = lastRecordedLocation.timestamp.distance(to: location.timestamp)
             guard durationSinceLastSample >= Self.minimumTimeDifference
                     && (distanceSinceLastSample > Self.minimumDistance || durationSinceLastSample > Self.maximumTimeDifference)
-            else { return (nil, pause, []) }
+            else { return (nil, pause, events) }
         }
         var sample = RawWorkoutRouteDataSample(from: location)
         refineSample(&sample, with: altitude)
@@ -254,7 +260,7 @@ class WorkoutRecorderState {
         if let lastRecordedLocation { recordStep(from: lastRecordedLocation, to: location) }
         lastRecordedLocation = location
         interruptingPauses.removeAll { $0.endDate <= location.timestamp }
-        return (sample, pause, [])
+        return (sample, pause, events)
     }
     
     // MARK: Private
@@ -291,27 +297,45 @@ class WorkoutRecorderState {
         rollingDuration = newRollingDuration
     }
     
+    /// Confirms the running automatic pause once a location is at least ``minimumAutomaticPauseDuration`` after its start.
+    /// - returns: The `paused` event if this paused the recording, which a running manual pause already does.
+    private func confirmAutomaticPause(basedOn location: CLLocation) -> [WorkoutRecorderEvent] {
+        guard let automaticallyPausedSince, !isAutomaticPauseConfirmed,
+              automaticallyPausedSince.distance(to: location.timestamp) >= Self.minimumAutomaticPauseDuration
+        else { return [] }
+        let wasInPausedState = isInPausedState
+        isAutomaticPauseConfirmed = true
+        return pausedStateEvents(from: wasInPausedState, on: automaticallyPausedSince)
+    }
+    
     /// - note: Ends a running automatic pause once automatic pauses no longer apply to the workout type or user preferences.
-    private func updateAutomaticPause(basedOn location: CLLocation) throws(WorkoutRecorderError) -> RawWorkoutPause? {
+    private func updateAutomaticPause(
+        basedOn location: CLLocation
+    ) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
         guard userPreferences.pauseAutomatically, let thresholds = workoutType.automaticPauseThresholds else {
-            guard automaticallyPausedSince != nil else { return nil }
+            guard automaticallyPausedSince != nil else { return (nil, []) }
             logger.info("Ending automatic pause as it no longer applies.")
             return try resume(manual: false, on: location.timestamp)
         }
-        guard location.speed >= .zero else { return nil }
+        guard location.speed >= .zero else { return (nil, []) }
         if automaticallyPausedSince == nil, location.speed < thresholds.pauseThreshold {
             return try pause(manual: false, on: location.timestamp)
         } else if automaticallyPausedSince != nil, location.speed > thresholds.resumeThreshold {
             return try resume(manual: false, on: location.timestamp)
         }
-        return nil
+        return (nil, [])
     }
     
-    /// - returns: The running automatic pause if it was superseded by a manual pause.
-    private func pause(manual: Bool, on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
+    /// - returns: The running automatic pause if it was superseded by a manual pause, and the `paused` event if the recording became
+    /// paused.
+    private func pause(
+        manual: Bool,
+        on date: Date
+    ) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
         try checkStatus()
         guard status.isCollectingData else { throw .notRecording }
         let date = max(date, lastPauseStateChangeDate ?? date)
+        let wasInPausedState = isInPausedState
         var supersededPause: RawWorkoutPause? = nil
         if manual {
             guard manuallyPausedSince == nil else { throw .alreadyPaused }
@@ -323,27 +347,37 @@ class WorkoutRecorderState {
         } else {
             guard automaticallyPausedSince == nil else { throw .alreadyPaused }
             automaticallyPausedSince = date
+            isAutomaticPauseConfirmed = false
         }
         logger.info("Started \(manual ? "manual" : "automatic") pause.")
         try applyPauseStateChange(on: date)
         if let supersededPause { interruptingPauses.append(supersededPause) }
-        return supersededPause
+        return (supersededPause, pausedStateEvents(from: wasInPausedState, on: date))
     }
     
-    /// - returns: The pause that ended, unless it was covered by a manual pause or too short to be kept.
-    private func resume(manual: Bool, on date: Date) throws(WorkoutRecorderError) -> RawWorkoutPause? {
+    /// - returns: The pause that ended, unless it was covered by a manual pause or too short to be kept, and the `resumed` event if the
+    /// recording stopped being paused. An automatic pause continuing after a manual resume counts as confirmed.
+    private func resume(
+        manual: Bool,
+        on date: Date
+    ) throws(WorkoutRecorderError) -> (pause: RawWorkoutPause?, events: [WorkoutRecorderEvent]) {
         try checkStatus()
         guard status.isCollectingData else { throw .notRecording }
         let date = max(date, lastPauseStateChangeDate ?? date)
+        let wasInPausedState = isInPausedState
         var endedPause: RawWorkoutPause? = nil
         if manual {
             guard let manuallyPausedSince else { throw .notPaused }
             self.manuallyPausedSince = nil
-            if automaticallyPausedSince != nil { automaticallyPausedSince = date }
+            if automaticallyPausedSince != nil {
+                automaticallyPausedSince = date
+                isAutomaticPauseConfirmed = true
+            }
             endedPause = .init(startDate: manuallyPausedSince, endDate: date, userInitiated: true)
         } else {
             guard let automaticallyPausedSince else { throw .notPaused }
             self.automaticallyPausedSince = nil
+            isAutomaticPauseConfirmed = false
             let pauseDuration = automaticallyPausedSince.distance(to: date)
             if manuallyPausedSince != nil {
                 endedPause = nil
@@ -360,7 +394,15 @@ class WorkoutRecorderState {
         logger.info("Ended \(manual ? "manual" : "automatic") pause.")
         try applyPauseStateChange(on: date)
         if let endedPause { interruptingPauses.append(endedPause) }
-        return endedPause
+        return (endedPause, pausedStateEvents(from: wasInPausedState, on: date))
+    }
+    
+    private func pausedStateEvents(from wasInPausedState: Bool, on date: Date) -> [WorkoutRecorderEvent] {
+        switch (wasInPausedState, isInPausedState) {
+        case (false, true): [.paused(since: date)]
+        case (true, false): [.resumed(at: date)]
+        default: []
+        }
     }
     
     private func applyPauseStateChange(on date: Date) throws(WorkoutRecorderError) {
