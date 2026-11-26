@@ -27,7 +27,7 @@ import Perception
 class WorkoutRecorderState {
     
     typealias Status = WorkoutRecorderStatus
-    private typealias Step = (distance: CLLocationDistance, duration: TimeInterval)
+    private typealias Step = (distance: CLLocationDistance, startDate: Date, endDate: Date)
     
     private static let minimumDistance: CLLocationDistance = 5
     private static let minimumTimeDifference: TimeInterval = 0.5
@@ -42,6 +42,8 @@ class WorkoutRecorderState {
     private(set) var workoutType: WorkoutType
     private(set) var distance: Double = .zero
     private var lastResumeDate: Date? = nil
+    /// The date at which the status last changed from recording to paused, at which ``activeDurationBeforeLastPause`` applies while paused.
+    private var lastPauseDate: Date?
     private var activeDurationBeforeLastPause: TimeInterval = .zero
     private(set) var workoutIdentifier: UUID?
     /// The date at which the current recording process was started (workout first started or continued).
@@ -60,6 +62,12 @@ class WorkoutRecorderState {
     private var interruptingPauses: [RawWorkoutPause] = []
     /// The steps only excluded from the distance by the running automatic pause, added back if that pause gets discarded.
     private var stepsDuringDiscardablePause: [Step] = []
+    /// The route distance and active duration at the start and end of the counted steps, sorted by distance, from which the splits are
+    /// detected like ``Calculation/calculateSplits(from:splitDistance:)`` does.
+    private var splitProgress: [WorkoutProgress] = []
+    private var nextSplitNumber = 1
+    private var splitDistance: Double { Measurement(value: 1, unit: userPreferences.safeDistanceUnit()).converted(to: .meters).value }
+    private var splitProgressDistance: Double { splitProgress.last?.distance ?? .zero }
     private var discardablePauseStart: Date? { manuallyPausedSince == nil ? automaticallyPausedSince : nil }
     private var isInPausedState: Bool { manuallyPausedSince != nil || (automaticallyPausedSince != nil && isAutomaticPauseConfirmed) }
 
@@ -116,6 +124,7 @@ class WorkoutRecorderState {
     func update(basedOn updatedUser: RawUser) {
         user = updatedUser
         userPreferences.update(basedOn: updatedUser.preferences)
+        updateNextSplitNumberForSplitDistance()
     }
     
     func changeWorkoutType(to type: WorkoutType) {
@@ -162,18 +171,24 @@ class WorkoutRecorderState {
             activeDurationBeforeLastPause = lastActiveDuration
         }
         lastPauseStateChangeDate = date
-        guard let runningPause else { try transition(to: .recording); return }
-        let openEndedPause = RawWorkoutPause(
-            startDate: runningPause.startDate,
-            endDate: .distantFuture,
-            userInitiated: runningPause.userInitiated
+        let openEndedPause = runningPause.map { runningPause in
+            RawWorkoutPause(startDate: runningPause.startDate, endDate: .distantFuture, userInitiated: runningPause.userInitiated)
+        }
+        let progress = Calculation.calculateProgress(
+            from: workout.route,
+            pauses: workout.pauses + [openEndedPause].compactMap { $0 },
+            startDate: workout.startDate,
+            endDate: nil
         )
+        restoreSplitProgress(progress)
+        guard let runningPause, let openEndedPause else { try transition(to: .recording); return }
         distance = Calculation.calculateDistance(from: workout.route, and: workout.pauses + [openEndedPause]) ?? .zero
         activeDurationBeforeLastPause = Calculation.calculateActiveDuration(
             startDate: workout.startDate,
             endDate: runningPause.startDate,
             pauses: workout.pauses
         ) ?? .zero
+        lastPauseDate = runningPause.startDate
         if runningPause.userInitiated {
             manuallyPausedSince = runningPause.startDate
         } else {
@@ -184,7 +199,7 @@ class WorkoutRecorderState {
                     pause.interrupts(stepFrom: previousSample.timestamp, to: sample.timestamp)
                 }) else { return nil }
                 let stepDistance = CLLocation(routeSample: sample).distance(from: CLLocation(routeSample: previousSample))
-                return (stepDistance, previousSample.timestamp.distance(to: sample.timestamp))
+                return (stepDistance, previousSample.timestamp, sample.timestamp)
             }
         }
         try transition(to: .paused(manual: runningPause.userInitiated))
@@ -216,6 +231,7 @@ class WorkoutRecorderState {
         }
         distance = .zero
         lastResumeDate = nil
+        lastPauseDate = nil
         activeDurationBeforeLastPause = .zero
         workoutIdentifier = nil
         lastStartDate = nil
@@ -227,6 +243,8 @@ class WorkoutRecorderState {
         lastPauseStateChangeDate = nil
         interruptingPauses.removeAll()
         stepsDuringDiscardablePause.removeAll()
+        splitProgress.removeAll()
+        nextSplitNumber = 1
         route.removeAll()
         rollingDistance = .zero
         rollingDuration = .zero
@@ -235,6 +253,9 @@ class WorkoutRecorderState {
         return (runningPause, finalDistance)
     }
     
+    /// - returns: The route sample to persist, if the location was added to the route, the pause to persist, if it ended or was superseded,
+    /// and the events in order: the changes of the paused state, then the splits completed by steps added back by discarding an automatic
+    /// pause, then the splits completed by the step to the location.
     func processLocation(
         _ location: CLLocation?,
         with altitude: AltitudeService.AltitudeSample?
@@ -259,7 +280,7 @@ class WorkoutRecorderState {
         var sample = RawWorkoutRouteDataSample(from: location)
         refineSample(&sample, with: altitude)
         route.append(location.coordinate)
-        if let lastRecordedLocation { recordStep(from: lastRecordedLocation, to: location) }
+        if let lastRecordedLocation { events += recordStep(from: lastRecordedLocation, to: location) }
         lastRecordedLocation = location
         interruptingPauses.removeAll { $0.endDate <= location.timestamp }
         return (sample, pause, events)
@@ -269,34 +290,94 @@ class WorkoutRecorderState {
     
     /// - note: Counts the step like ``Calculation/calculateDistance(from:and:)`` does with the pauses returned so far. A running manual
     /// pause is treated as open-ended, while steps during a running automatic pause are held back until it is kept or discarded.
-    private func recordStep(from previousLocation: CLLocation, to location: CLLocation) {
+    /// - returns: The splits completed by the step.
+    private func recordStep(from previousLocation: CLLocation, to location: CLLocation) -> [WorkoutRecorderEvent] {
         let isInterrupted = interruptingPauses.contains { pause in
             pause.interrupts(stepFrom: previousLocation.timestamp, to: location.timestamp)
         } || manuallyPausedSince.map { $0 < location.timestamp } == true
-        guard !isInterrupted else { return }
-        let step: Step = (location.distance(from: previousLocation), previousLocation.timestamp.distance(to: location.timestamp))
+        guard !isInterrupted else { return [] }
+        let step: Step = (location.distance(from: previousLocation), previousLocation.timestamp, location.timestamp)
         if let discardablePauseStart, discardablePauseStart < location.timestamp {
             stepsDuringDiscardablePause.append(step)
+            return []
         } else {
-            addToDistance(step)
+            return addToDistance(step)
         }
     }
     
-    private func addToDistance(_ step: Step) {
+    /// - returns: The splits completed by the step.
+    private func addToDistance(_ step: Step) -> [WorkoutRecorderEvent] {
         distance += step.distance
         rollingSpeedSamples.append(step)
         var newRollingDistance = rollingDistance + step.distance
-        var newRollingDuration = rollingDuration + step.duration
+        var newRollingDuration = rollingDuration + step.startDate.distance(to: step.endDate)
         var index = Int.zero
         while newRollingDistance > 1000, index < rollingSpeedSamples.count {
             guard let sample = rollingSpeedSamples[safeIndex: index] else { break }
             newRollingDistance -= sample.distance
-            newRollingDuration -= sample.duration
+            newRollingDuration -= sample.startDate.distance(to: sample.endDate)
             index += 1
         }
         if index > .zero { rollingSpeedSamples.removeFirst(index) }
         rollingDistance = newRollingDistance
         rollingDuration = newRollingDuration
+        return addSplitProgress(
+            ofStep: step.distance,
+            from: activeDuration(at: step.startDate),
+            to: activeDuration(at: step.endDate)
+        )
+    }
+    
+    /// The active duration at a date, derived from the active duration at the last change between recording and paused and the pauses that
+    /// can still interrupt a step.
+    /// - note: While paused, only valid up to the date at which the status last changed to paused, which holds for the dates of the steps
+    /// counted towards the distance.
+    private func activeDuration(at date: Date) -> TimeInterval {
+        guard let anchorDate = status == .recording ? lastResumeDate : lastPauseDate else { return activeDurationBeforeLastPause }
+        let pauseDuration = interruptingPauses.reduce(TimeInterval.zero) { duration, pause in
+            duration + max(max(pause.startDate, date).distance(to: min(pause.endDate, anchorDate)), .zero)
+        }
+        return activeDurationBeforeLastPause + anchorDate.distance(to: date) + pauseDuration
+    }
+    
+    /// - parameter progress: The progress already recorded, whose completed splits are not reported.
+    private func restoreSplitProgress(_ progress: [WorkoutProgress]) {
+        splitProgress = progress
+        updateNextSplitNumberForSplitDistance()
+    }
+    
+    /// Makes the split of the current split distance containing the current distance the split in progress, so splits ending at or below
+    /// the current distance are not reported.
+    private func updateNextSplitNumberForSplitDistance() {
+        nextSplitNumber = firstSplitNumber(endingAbove: splitProgressDistance)
+    }
+    
+    /// - returns: A `splitCompleted` event for every split the step completed, in order.
+    private func addSplitProgress(
+        ofStep stepDistance: Double,
+        from startActiveDuration: TimeInterval,
+        to endActiveDuration: TimeInterval
+    ) -> [WorkoutRecorderEvent] {
+        let splitDistance = splitDistance
+        let start = WorkoutProgress(distance: splitProgressDistance, activeDuration: startActiveDuration)
+        if splitProgress.last != start { splitProgress.append(start) }
+        splitProgress.append(.init(distance: start.distance + stepDistance, activeDuration: endActiveDuration))
+        var events: [WorkoutRecorderEvent] = []
+        while let split = Calculation.calculateSplit(number: nextSplitNumber, splitDistance: splitDistance, from: splitProgress) {
+            events.append(.splitCompleted(at: Double(split.number) * splitDistance, duration: split.activeDuration))
+            nextSplitNumber += 1
+        }
+        return events
+    }
+    
+    /// - returns: The number of the first split whose end lies above the distance, compared like
+    /// ``Calculation/calculateSplit(number:splitDistance:from:)`` does.
+    private func firstSplitNumber(endingAbove distance: Double) -> Int {
+        let splitDistance = splitDistance
+        var number = max(1, Int((distance / splitDistance).rounded(.down)))
+        while number > 1, Double(number - 1) * splitDistance > distance { number -= 1 }
+        while Double(number) * splitDistance <= distance { number += 1 }
+        return number
     }
     
     /// Confirms the running automatic pause once a location is at least ``minimumAutomaticPauseDuration`` after its start.
@@ -357,8 +438,9 @@ class WorkoutRecorderState {
         return (supersededPause, pausedStateEvents(from: wasInPausedState, on: date))
     }
     
-    /// - returns: The pause that ended, unless it was covered by a manual pause or too short to be kept, and the `resumed` event if the
-    /// recording stopped being paused. An automatic pause continuing after a manual resume counts as confirmed.
+    /// - returns: The pause that ended, unless it was covered by a manual pause or too short to be kept, and the events in order: the
+    /// `resumed` event if the recording stopped being paused, then the splits completed by the steps added back by discarding an automatic
+    /// pause. An automatic pause continuing after a manual resume counts as confirmed.
     private func resume(
         manual: Bool,
         on date: Date
@@ -368,6 +450,7 @@ class WorkoutRecorderState {
         let date = max(date, lastPauseStateChangeDate ?? date)
         let wasInPausedState = isInPausedState
         var endedPause: RawWorkoutPause? = nil
+        var addedBackSteps: [Step] = []
         if manual {
             guard let manuallyPausedSince else { throw .notPaused }
             self.manuallyPausedSince = nil
@@ -388,7 +471,7 @@ class WorkoutRecorderState {
                 stepsDuringDiscardablePause.removeAll()
             } else {
                 activeDurationBeforeLastPause += pauseDuration
-                stepsDuringDiscardablePause.forEach(addToDistance)
+                addedBackSteps = stepsDuringDiscardablePause
                 stepsDuringDiscardablePause.removeAll()
                 logger.info("Discarded automatic pause due to low duration.")
             }
@@ -396,7 +479,7 @@ class WorkoutRecorderState {
         logger.info("Ended \(manual ? "manual" : "automatic") pause.")
         try applyPauseStateChange(on: date)
         if let endedPause { interruptingPauses.append(endedPause) }
-        return (endedPause, pausedStateEvents(from: wasInPausedState, on: date))
+        return (endedPause, pausedStateEvents(from: wasInPausedState, on: date) + addedBackSteps.flatMap(addToDistance))
     }
     
     private func pausedStateEvents(from wasInPausedState: Bool, on date: Date) -> [WorkoutRecorderEvent] {
@@ -417,6 +500,7 @@ class WorkoutRecorderState {
         }
         if status == .recording, newStatus != .recording {
             updateActiveDurationBeforeLastPause(for: date)
+            lastPauseDate = date
         } else if status != .recording, newStatus == .recording {
             lastResumeDate = date
         }
