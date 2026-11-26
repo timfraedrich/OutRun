@@ -29,18 +29,23 @@ struct WorkoutRecorderStateTests {
     /// Roughly 11 meters in latitude.
     private let step: CLLocationDegrees = 0.0001
 
-    func makeUser(pauseAutomatically: Bool) -> RawUser {
+    func makeUser(pauseAutomatically: Bool, distanceUnit: UnitLength? = nil) -> RawUser {
         let preferences = UserPreferences(preferences: [:])
         preferences.pauseAutomatically = pauseAutomatically
+        preferences.distanceUnit = distanceUnit
         return RawUser(name: "Test", preferences: preferences.preferences, creationDate: startDate)
     }
 
     func makeState(
         pauseAutomatically: Bool = false,
+        distanceUnit: UnitLength? = nil,
         type: WorkoutType = .running,
         locationBeforeStart: CLLocation? = nil
     ) throws -> WorkoutRecorderState {
-        let state = WorkoutRecorderState(user: makeUser(pauseAutomatically: pauseAutomatically), latestWorkoutType: type)
+        let state = WorkoutRecorderState(
+            user: makeUser(pauseAutomatically: pauseAutomatically, distanceUnit: distanceUnit),
+            latestWorkoutType: type
+        )
         try state.signalSuccessfulInitialization()
         if let locationBeforeStart {
             _ = try state.processLocation(locationBeforeStart, with: nil)
@@ -101,21 +106,30 @@ struct WorkoutRecorderStateTests {
         }
     }
 
-    func makeRecording(pauseAutomatically: Bool = false, type: WorkoutType = .running) throws -> DistanceRecording {
-        DistanceRecording(state: try makeState(pauseAutomatically: pauseAutomatically, type: type), startDate: startDate)
+    func makeRecording(
+        pauseAutomatically: Bool = false,
+        distanceUnit: UnitLength? = nil,
+        type: WorkoutType = .running
+    ) throws -> DistanceRecording {
+        DistanceRecording(
+            state: try makeState(pauseAutomatically: pauseAutomatically, distanceUnit: distanceUnit, type: type),
+            startDate: startDate
+        )
     }
 
     /// Feeds moving and standing locations with delayed delivery and manual pause taps.
+    /// - parameter durations: The range of seconds the locations are randomly fed for.
     /// - returns: The offset to end the recording on.
     func simulateRandomRecording(
         _ recording: DistanceRecording,
         locationsFrom firstOffset: TimeInterval,
         tapsFrom tapOffset: TimeInterval,
         startingManuallyPaused: Bool = false,
+        durations: ClosedRange<Int> = 60...300,
         seed: UInt64
     ) throws -> TimeInterval {
         var generator = SeededGenerator(seed: seed)
-        let endOfLocations = firstOffset + TimeInterval(Int.random(in: 60...300, using: &generator))
+        let endOfLocations = firstOffset + TimeInterval(Int.random(in: durations, using: &generator))
         var offset = firstOffset
         var deliveryOffset = firstOffset
         var position: Double = 0

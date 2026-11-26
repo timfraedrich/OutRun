@@ -400,10 +400,15 @@ struct WorkoutRecorderTests {
         let recorder: WorkoutRecorder
 
         /// - parameter prepare: Called with the wrapped database after the user was inserted and before the recorder is created.
-        init(pauseAutomatically: Bool, prepare: (Database) async throws -> Void = { _ in }) async throws {
+        init(
+            pauseAutomatically: Bool,
+            distanceUnit: UnitLength? = nil,
+            prepare: (Database) async throws -> Void = { _ in }
+        ) async throws {
             persistence = try await MockRecorderPersistence()
             let preferences = UserPreferences(preferences: [:])
             preferences.pauseAutomatically = pauseAutomatically
+            preferences.distanceUnit = distanceUnit
             try await persistence.database.insert(RawUser(name: "Test", preferences: preferences.preferences, creationDate: .now))
             try await prepare(persistence.database)
             let locationService = await IsolatedLocationService()

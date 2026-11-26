@@ -24,7 +24,7 @@ import Testing
 extension WorkoutRecorderStateTests {
 
     func expectMatchingEvents(_ recording: DistanceRecording, sourceLocation: SourceLocation = #_sourceLocation) {
-        #expect(recording.events == recording.expectedEvents, sourceLocation: sourceLocation)
+        #expect(recording.events.pausedStateChanges == recording.expectedEvents, sourceLocation: sourceLocation)
     }
 
     /// The pause starts at 3 s: a location at 7.9 s does not confirm it, one at 8 s does.

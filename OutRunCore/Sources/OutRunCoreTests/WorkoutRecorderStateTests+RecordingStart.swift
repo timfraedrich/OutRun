@@ -26,8 +26,9 @@ extension WorkoutRecorderStateTests {
     /// Starts recording a workout as returned by continuing or recovering it on `continueOffset`: a route with one step on each side
     /// of a pause, followed by the pause inserted from the end of the recording interruption up to `continueOffset`.
     /// - parameter storedDistance: The distance stored with the workout, by default the one calculated from its route and pauses.
-    private func makeContinuedRecording(
+    func makeContinuedRecording(
         pauseAutomatically: Bool = false,
+        distanceUnit: UnitLength? = nil,
         interruptedByUser: Bool,
         continueOffset: TimeInterval,
         storedDistance: Double? = nil
@@ -54,7 +55,10 @@ extension WorkoutRecorderStateTests {
             route: route,
             pauses: pauses
         )
-        let state = WorkoutRecorderState(user: makeUser(pauseAutomatically: pauseAutomatically), latestWorkoutType: .running)
+        let state = WorkoutRecorderState(
+            user: makeUser(pauseAutomatically: pauseAutomatically, distanceUnit: distanceUnit),
+            latestWorkoutType: .running
+        )
         try state.signalSuccessfulInitialization()
         try state.startOrContinue(workout, on: date(continueOffset))
         return DistanceRecording(state: state, startDate: startDate, continuedWorkout: workout, recordingStartDate: date(continueOffset))

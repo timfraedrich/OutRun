@@ -25,18 +25,23 @@ extension WorkoutRecorderStateTests {
 
     /// Drives a ``WorkoutRecorderState`` and keeps the samples and pauses it returns, as they are persisted, to compare its live and final
     /// distance with ``Calculation/calculateDistance(from:and:)``. A running pause is included as if it ended at the latest location.
-    /// The events returned are kept, to compare them with one event per change of the paused state, tracked from the statuses observed,
-    /// the locations confirming an automatic pause and the taps.
+    /// The events returned are kept, to compare the paused state changes among them with one event per change of the paused state, tracked
+    /// from the statuses observed, the locations confirming an automatic pause and the taps, and the completed splits among them with
+    /// ``Calculation/calculateSplits(from:splitDistance:)``.
     @BackgroundActor
     final class DistanceRecording {
 
         let state: WorkoutRecorderState
         private let startDate: Date
+        /// The distance of the route and pauses the state started with, below which no split is announced again.
+        private var initialDistance: Double = .zero
         private(set) var route: [RawWorkoutRouteDataSample] = []
         private(set) var pauses: [RawWorkoutPause] = []
         private(set) var mismatches: [String] = []
         private(set) var events: [WorkoutRecorderEvent] = []
         private(set) var expectedEvents: [WorkoutRecorderEvent] = []
+        /// Whether the live distance is checked after every location instead of only at the start and end, which takes quadratic time.
+        var checksDistanceOfEveryLocation = true
         /// Whether a manual pause or a confirmed automatic pause is running.
         private var isPaused: Bool
         private var runningPauseStart: Date?
@@ -60,6 +65,7 @@ extension WorkoutRecorderStateTests {
             self.lastPauseStateChangeDate = recordingStartDate ?? startDate
             self.latestTimestamp = recordingStartDate ?? startDate
             self.isPaused = state.status.isPaused
+            initialDistance = expectedDistance
             check(state.distance, against: expectedDistance, at: "start")
         }
 
@@ -70,6 +76,19 @@ extension WorkoutRecorderStateTests {
                 pauses.append(RawWorkoutPause(startDate: runningPauseStart, endDate: end, userInitiated: false))
             }
             return Calculation.calculateDistance(from: route, and: pauses) ?? .zero
+        }
+
+        /// The completed splits of the route and pauses ending above the distance the state started with. A running pause is included as
+        /// open-ended, as the steps after its start are not counted until it gets discarded.
+        func expectedSplits(splitDistance: Double) -> [WorkoutSplit] {
+            var pauses: [any WorkoutPauseProtocol] = pauses
+            if let runningPauseStart {
+                pauses.append(RawWorkoutPause(startDate: runningPauseStart, endDate: .distantFuture, userInitiated: false))
+            }
+            let progress = Calculation.calculateProgress(from: route, pauses: pauses, startDate: startDate, endDate: nil)
+            return Calculation.calculateSplits(from: progress, splitDistance: splitDistance).filter { split in
+                split.isComplete && Double(split.number) * splitDistance > initialDistance
+            }
         }
 
         @discardableResult
@@ -94,6 +113,7 @@ extension WorkoutRecorderStateTests {
                 changePausedState(to: false, on: lastPauseStateChangeDate)
             }
             events += result.events
+            guard checksDistanceOfEveryLocation else { return result }
             check(state.distance, against: expectedDistance, at: "location at \(offset(of: location.timestamp)) s")
             return result
         }

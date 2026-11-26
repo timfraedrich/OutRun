@@ -23,15 +23,19 @@ import Testing
 
 extension WorkoutRecorderStateTests {
 
-    /// Starts recording a workout as returned by recovering it on `recoveryOffset` after the recording process was terminated: a route
-    /// with one step on each side of a pause, a `storedDistance` that may be outdated and the pause that was running when terminated.
+    /// Starts recording a workout as returned by recovering it on `recoveryOffset` after the recording process was terminated: a route of
+    /// one step per second, interrupted from 1.5 s to 2.5 s by a pause, a `storedDistance` that may be outdated and the pause that was
+    /// running when terminated.
+    /// - parameter routeSteps: The number of steps of the route, which by default leaves one step on each side of the pause.
     func makeRecoveredRecording(
         pauseAutomatically: Bool = false,
+        distanceUnit: UnitLength? = nil,
         runningPause: RunningPause,
         recoveryOffset: TimeInterval,
-        storedDistance: Double = .zero
+        storedDistance: Double = .zero,
+        routeSteps: Int = 4
     ) throws -> DistanceRecording {
-        let route = (0...4).map { RawWorkoutRouteDataSample(from: location(steps: Double($0), at: Double($0), speed: 3)) }
+        let route = (0...routeSteps).map { RawWorkoutRouteDataSample(from: location(steps: Double($0), at: Double($0), speed: 3)) }
         let workout = RawWorkout(
             id: .init(),
             type: .running,
@@ -44,12 +48,15 @@ extension WorkoutRecorderStateTests {
             name: nil,
             comment: nil,
             creationDate: startDate,
-            lastEditDate: date(4),
+            lastEditDate: date(Double(routeSteps)),
             source: .native,
             route: route,
             pauses: [RawWorkoutPause(startDate: date(1.5), endDate: date(2.5), userInitiated: true)]
         )
-        let state = WorkoutRecorderState(user: makeUser(pauseAutomatically: pauseAutomatically), latestWorkoutType: .running)
+        let state = WorkoutRecorderState(
+            user: makeUser(pauseAutomatically: pauseAutomatically, distanceUnit: distanceUnit),
+            latestWorkoutType: .running
+        )
         try state.signalSuccessfulInitialization()
         try state.startOrContinue(workout, on: date(recoveryOffset), runningPause: runningPause)
         return DistanceRecording(

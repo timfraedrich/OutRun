@@ -18,13 +18,25 @@
 
 import Foundation
 
-/// A change of the paused state of the workout being recorded, worth announcing to the user. The recording is paused while a manual pause
-/// runs or a confirmed automatic pause runs, so within one recording `paused` and `resumed` alternate. A recovered workout with a running
-/// pause starts paused, so its first event is `resumed`. Ending a recording emits nothing.
+/// An event of the workout being recorded, worth announcing to the user: a change of its paused state or a completed split.
+///
+/// The recording is paused while a manual pause runs or a confirmed automatic pause runs, so within one recording `paused` and `resumed`
+/// alternate. A recovered workout with a running pause starts paused, so its first event is `resumed`.
+///
+/// A split runs from one full multiple of the user's distance unit, or of the locale's unit if none is set, to the next, like the splits of
+/// ``Calculation/calculateSplits(from:splitDistance:)`` over the route and pauses, and completes once their distance reaches its end, so
+/// the splits of a continued or recovered workout follow its route even if its stored distance differs. A change of the unit makes the
+/// split of the new unit containing the current distance the split in progress, so splits of the new unit passed before the change are
+/// never announced. Ending a recording emits nothing.
 public enum WorkoutRecorderEvent: Equatable, Sendable {
 
     /// The recording became paused, dated at the start of the paused state.
     case paused(since: Date)
     /// The recording stopped being paused, dated at the end of the paused state.
     case resumed(at: Date)
+    /// A split was completed.
+    /// - parameter at: The route distance at the end of the split, in metres.
+    /// - parameter duration: The active duration of the split in seconds, interpolated at its start and end like
+    /// ``Calculation/calculateActiveDuration(atDistance:in:)``.
+    case splitCompleted(at: Double, duration: TimeInterval)
 }
