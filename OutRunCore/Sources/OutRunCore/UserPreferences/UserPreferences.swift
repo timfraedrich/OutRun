@@ -235,4 +235,18 @@ public class UserPreferences {
         get { value(for: UserPreferenceKeys.pauseAutomatically, defaultValue: true) }
         set { setValue(newValue, for: UserPreferenceKeys.pauseAutomatically) }
     }
+    
+    // MARK: - Announcement Preferences
+    
+    /// Indicates whether voice announcements are spoken during a recording. The default value is `true`.
+    public var announcementsEnabled: Bool {
+        get { value(for: UserPreferenceKeys.announcementsEnabled, defaultValue: true) }
+        set { setValue(newValue, for: UserPreferenceKeys.announcementsEnabled) }
+    }
+    
+    /// The audio outputs voice announcements are spoken on. The default value is ``AnnouncementOutput/headphones``.
+    public var announcementOutput: AnnouncementOutput {
+        get { value(for: UserPreferenceKeys.announcementOutput) ?? .headphones }
+        set { setValue(newValue, for: UserPreferenceKeys.announcementOutput) }
+    }
 }

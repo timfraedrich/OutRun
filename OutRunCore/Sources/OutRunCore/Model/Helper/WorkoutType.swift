@@ -135,6 +135,14 @@ public enum WorkoutType: CaseIterable, Codable, CustomDebugStringConvertible, Cu
         }
     }
     
+    /// Indicates whether the speed of a workout of this type is shown and announced instead of its pace.
+    public var prefersSpeedOverPace: Bool {
+        switch self {
+        case .cycling, .skating: true
+        case .running, .walking, .hiking, .unknown: false
+        }
+    }
+    
     public var supportsAutomaticPause: Bool {
         automaticPauseThresholds != nil
     }

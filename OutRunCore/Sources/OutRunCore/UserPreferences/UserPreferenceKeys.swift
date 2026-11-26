@@ -46,4 +46,9 @@ public enum UserPreferenceKeys {
     public static let requiredGPSAccuracy = preferenceKey(for: "requiredGPSAccuracy")
     public static let calculateRollingSpeed = preferenceKey(for: "calculateRollingSpeed")
     public static let pauseAutomatically = preferenceKey(for: "pauseAutomatically")
+    
+    // MARK: Announcement Preferences
+    
+    public static let announcementsEnabled = preferenceKey(for: "announcementsEnabled")
+    public static let announcementOutput = preferenceKey(for: "announcementOutput")
 }

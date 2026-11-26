@@ -182,7 +182,7 @@ struct RecordingScene: View {
                     verbatim: WorkoutMetric.activeDuration.description,
                     metricValue: duration
                 )
-                if recorder.workoutType == .cycling || recorder.workoutType == .skating {
+                if recorder.workoutType.prefersSpeedOverPace {
                     WorkoutMetricLabeledContent(
                         verbatim: .init(localized: "speed"),
                         metricValue: .speedMeasurement(recorder.speed)
