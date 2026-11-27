@@ -38,6 +38,7 @@ public class OutRunCore {
     public let userDefaults: UserDefaults
     public let modelContainer: ModelContainer
     @ObservationIgnored public private(set) var recorder: WorkoutRecorder?
+    @ObservationIgnored public let announcementService: WorkoutAnnouncementService?
     public private(set) var userPreferences: UserPreferences?
     public private(set) var status: Status = .initializing
     public private(set) var user: RawUser?
@@ -57,6 +58,7 @@ public class OutRunCore {
         self.config = config
         self.syncServices = syncServices
         self.liveActivityService = config.showsWorkoutLiveActivity ? .init() : nil
+        self.announcementService = config.announcesWorkoutEvents ? .init() : nil
         self.userDefaults = if let name = config.appGroupIdentifier, let defaults = UserDefaults(suiteName: name) {
             defaults
         } else {
@@ -297,7 +299,8 @@ public class OutRunCore {
     
     private func initialize(with user: RawUser) async throws {
         guard let database else { throw OutRunCoreError.notInitialized }
-        userPreferences = UserPreferences(preferences: user.preferences)
+        let userPreferences = UserPreferences(preferences: user.preferences)
+        self.userPreferences = userPreferences
         let recorder = try await WorkoutRecorder(
             persistence: database,
             locationService: .init(),
@@ -306,6 +309,7 @@ public class OutRunCore {
         )
         self.recorder = recorder
         liveActivityService?.startMonitoring(recorder, userPreferences: userPreferences)
+        announcementService?.startMonitoring(recorder, userPreferences: userPreferences)
         await syncManager?.observeRecording(of: recorder)
         await syncManager?.initialize()
         status = .initialized
@@ -316,6 +320,7 @@ public class OutRunCore {
         userPreferences = nil
         recorder = nil
         liveActivityService?.stopMonitoring()
+        announcementService?.stopMonitoring()
         await syncManager?.deinitialize()
     }
     

@@ -38,6 +38,11 @@ public struct OutRunCoreConfiguration {
     /// - note: Requires `NSSupportsLiveActivities` in the Info.plist of the app and a widget extension providing an
     /// `ActivityConfiguration` for ``WorkoutAttributes``.
     public var showsWorkoutLiveActivity: Bool
+
+    /// Indicates whether workout events, like pauses and completed splits, should be announced by voice while a workout is recorded,
+    /// according to the user preferences. See ``OutRunCore/announcementService``.
+    /// - note: Requires the `audio` background mode in the Info.plist of the app to speak while it is in the background.
+    public var announcesWorkoutEvents: Bool
     
     public init(
         containerName: String? = nil,
@@ -45,7 +50,8 @@ public struct OutRunCoreConfiguration {
         appGroupIdentifier: String? = nil,
         recordsPreciseAltitude: Bool = false,
         recordsSteps: Bool = false,
-        showsWorkoutLiveActivity: Bool = false
+        showsWorkoutLiveActivity: Bool = false,
+        announcesWorkoutEvents: Bool = false
     ) {
         self.containerName = containerName
         self.isStoredInMemoryOnly = isStoredInMemoryOnly
@@ -53,5 +59,6 @@ public struct OutRunCoreConfiguration {
         self.recordsPreciseAltitude = recordsPreciseAltitude
         self.recordsSteps = recordsSteps
         self.showsWorkoutLiveActivity = showsWorkoutLiveActivity
+        self.announcesWorkoutEvents = announcesWorkoutEvents
     }
 }
