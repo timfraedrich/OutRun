@@ -1886,37 +1886,37 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Tempo: %2$@ pro Kilometer."
+            "value" : "%1$@. Tempo des letzten Kilometers: %2$@ pro Kilometer."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Pace: %2$@ per kilometer."
+            "value" : "%1$@. Split pace: %2$@ per kilometer."
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Pace: %2$@ per kilometre."
+            "value" : "%1$@. Split pace: %2$@ per kilometre."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Ritmo: %2$@ por kilómetro."
+            "value" : "%1$@. Ritmo del último kilómetro: %2$@ por kilómetro."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Allure : %2$@ au kilomètre."
+            "value" : "%1$@. Allure du dernier kilomètre : %2$@ au kilomètre."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Tempo: %2$@ per kilometer."
+            "value" : "%1$@. Tempo van de laatste kilometer: %2$@ per kilometer."
           }
         }
       }
@@ -1926,37 +1926,37 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Tempo: %2$@ pro Meile."
+            "value" : "%1$@. Tempo der letzten Meile: %2$@ pro Meile."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Pace: %2$@ per mile."
+            "value" : "%1$@. Split pace: %2$@ per mile."
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Pace: %2$@ per mile."
+            "value" : "%1$@. Split pace: %2$@ per mile."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Ritmo: %2$@ por milla."
+            "value" : "%1$@. Ritmo de la última milla: %2$@ por milla."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Allure : %2$@ au mile."
+            "value" : "%1$@. Allure du dernier mile : %2$@ au mile."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Tempo: %2$@ per mijl."
+            "value" : "%1$@. Tempo van de laatste mijl: %2$@ per mijl."
           }
         }
       }
@@ -1966,37 +1966,37 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Geschwindigkeit: %2$@."
+            "value" : "%1$@. Geschwindigkeit des letzten Abschnitts: %2$@."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Speed: %2$@."
+            "value" : "%1$@. Split speed: %2$@."
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Speed: %2$@."
+            "value" : "%1$@. Split speed: %2$@."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Velocidad: %2$@."
+            "value" : "%1$@. Velocidad del último tramo: %2$@."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Vitesse : %2$@."
+            "value" : "%1$@. Vitesse du dernier tronçon : %2$@."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. Snelheid: %2$@."
+            "value" : "%1$@. Snelheid van het laatste stuk: %2$@."
           }
         }
       }
