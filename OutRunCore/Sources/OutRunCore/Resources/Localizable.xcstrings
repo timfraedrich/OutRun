@@ -1806,37 +1806,37 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout pausiert."
+            "value" : "Training pausiert..."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout paused."
+            "value" : "Workout paused..."
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout paused."
+            "value" : "Workout paused..."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entrenamiento en pausa."
+            "value" : "Entrenamiento en pausa..."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entraînement en pause."
+            "value" : "Entraînement en pause..."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Training gepauzeerd."
+            "value" : "Training gepauzeerd..."
           }
         }
       }
@@ -1846,37 +1846,37 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout fortgesetzt."
+            "value" : "Training fortgesetzt..."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout resumed."
+            "value" : "Workout resumed..."
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Workout resumed."
+            "value" : "Workout resumed..."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entrenamiento reanudado."
+            "value" : "Entrenamiento reanudado..."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entraînement repris."
+            "value" : "Entraînement repris..."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Training hervat."
+            "value" : "Training hervat..."
           }
         }
       }
