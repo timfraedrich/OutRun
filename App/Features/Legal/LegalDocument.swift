@@ -23,6 +23,7 @@ enum LegalDocument: Identifiable {
     case termsOfService
     case privacyPolicy
     case imprint
+    case voiceModelLicense
     
     var id: Self { self }
     
@@ -31,6 +32,7 @@ enum LegalDocument: Identifiable {
         case .termsOfService: "legal_terms_of_service"
         case .privacyPolicy: "legal_privacy_policy"
         case .imprint: "legal_imprint"
+        case .voiceModelLicense: "legal_voice_model_license"
         }
     }
     
@@ -39,6 +41,7 @@ enum LegalDocument: Identifiable {
         case .termsOfService: "terms_of_service"
         case .privacyPolicy: "privacy_policy"
         case .imprint: "imprint"
+        case .voiceModelLicense: "voice_model_license"
         }
         return Bundle.main.url(forResource: resource, withExtension: "md")
     }
