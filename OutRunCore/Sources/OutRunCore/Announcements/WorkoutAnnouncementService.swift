@@ -19,16 +19,16 @@
 import AVFoundation
 import OSLog
 import Perception
+import TFSpeechSynthesizer
 
 /// Speaks voice announcements for the events of a ``WorkoutRecorder``.
 ///
 /// Announcements are spoken in the language of the app's current localization, so they match the language of its interface even if the
-/// system language differs. The voice is the installed voice of that language with the region of the user's preferred languages of that
-/// language, otherwise of the localization, of the system's speech language or of the language's likely region, otherwise of any region.
-/// Only enhanced and premium voices are used, premium ones before enhanced ones within a region. Compact voices and novelty and personal
-/// voices are not, so if no suitable voice is installed ``isVoiceAvailable`` is `false` and nothing is spoken. The installed voices are
-/// looked up off the main thread, as the lookup can block for minutes while voices are downloaded or deleted, so ``isVoiceAvailable`` is
-/// `nil` until the first lookup completes. The voice is chosen again shortly after the installed voices change.
+/// system language differs. They are spoken on the device with the voice of the user preferences, by a speech model that has to be
+/// downloaded once with ``modelStore``. Until it is installed ``isVoiceAvailable`` is `false` and nothing is spoken.
+///
+/// The model is loaded when a recording starts and released once it ended and nothing is spoken anymore, as it takes up about 240 MB of
+/// memory. Loading takes about 10 seconds after the app was installed or updated and half a second otherwise; an announcement waits for it.
 ///
 /// While speaking, other audio is ducked and spoken audio, like podcasts, is interrupted. It returns to normal once all queued
 /// announcements are spoken. If announcements are restricted to headphones and they are disconnected while speaking, the announcement in
@@ -38,35 +38,38 @@ import Perception
 public final class WorkoutAnnouncementService {
 
     private nonisolated static let logger = Logger(category: "WorkoutAnnouncementService")
-    /// Outputs counting as headphones for ``AnnouncementOutput/headphones``. Car audio counts as it is personal to the user like headphones,
-    /// AirPlay does not as it typically plays on shared speakers.
+    /// Outputs counting as headphones for ``AnnouncementOutput/headphones``. Car audio counts as it is personal to the user like
+    /// headphones, AirPlay does not as it typically plays on shared speakers.
     private static let headphonePortTypes: Set<AVAudioSession.Port> = [
         .headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio, .carAudio,
     ]
     private nonisolated static let sessionQueue = DispatchQueue(label: "WorkoutAnnouncementService.audioSession")
-    private nonisolated static let voiceQueue = DispatchQueue(label: "WorkoutAnnouncementService.voices")
-    /// How long the installed voices have to stay unchanged before they are looked up again, as they change in bursts.
-    private static let voiceLookupDelay: Duration = .seconds(1)
-    private static let voiceLookupTimeout: Duration = .seconds(10)
+    /// Longer announcements are spoken sentence by sentence, so the first sentence starts sooner.
+    private static let maxChunkCharacters = 80
 
+    /// The store of the speech model announcements are spoken with.
+    public let modelStore = SpeechModelStore()
+    /// Whether the speech model is being loaded, which an announcement or sample waits for. After the model was installed or the app was
+    /// updated this takes about 10 seconds, otherwise about half a second.
+    public private(set) var isLoadingVoice = false
+    /// Whether a sample is being spoken or waits to be, until it and everything queued with it is spoken.
+    public private(set) var isSpeakingSample = false
     private let composer = WorkoutAnnouncementComposer()
-    private let synthesizer = AVSpeechSynthesizer()
-    @ObservationIgnored private var speechDelegate: SpeechDelegate?
     private let locale: Locale
-    private var voice: AVSpeechSynthesisVoice?
-    private var hasLookedUpVoice = false
-    @ObservationIgnored private var isLookingUpVoice = false
-    /// Whether the installed voices changed during the lookup in progress, so they are looked up again afterwards.
-    @ObservationIgnored private var isVoiceLookupRequested = false
-    @ObservationIgnored private var scheduledVoiceLookup: Task<Void, Never>?
-    @ObservationIgnored private var isWarmUpDeferred = false
+    private let language: String
+    @ObservationIgnored private var synthesizer: TFSpeechSynthesizer?
+    @ObservationIgnored private var synthesizerLoad: Task<TFSpeechSynthesizer?, Never>?
+    @ObservationIgnored private var warmUpTask: Task<Void, Never>?
+    @ObservationIgnored private var speechEventsTask: Task<Void, Never>?
+    @ObservationIgnored private var isRecording = false
+    /// The number of callers of ``keepVoiceLoaded()`` currently running.
+    @ObservationIgnored private var voiceLoadedRequests = 0
     @ObservationIgnored private weak var recorder: WorkoutRecorder?
     @ObservationIgnored private var userPreferences: UserPreferences?
     @ObservationIgnored private var monitoringTask: Task<Void, Never>?
-    /// Retained so its identifier cannot be reused by a later utterance while it is compared against.
-    @ObservationIgnored private var lastUtterance: AVSpeechUtterance?
-    /// Utterances waiting for the audio session to be activated.
-    @ObservationIgnored private var pendingUtterances: [AVSpeechUtterance] = []
+    @ObservationIgnored private var recordingStatusTask: Task<Void, Never>?
+    /// Texts waiting for the speech model to be loaded and the audio session to be activated.
+    @ObservationIgnored private var pendingTexts: [String] = []
     /// The last of the serially performed audio session operations.
     @ObservationIgnored private var sessionOperation: Task<Void, Never>?
     /// Incremented on every announcement, so a queued deactivation is skipped if an announcement arrived after it was requested.
@@ -74,24 +77,17 @@ public final class WorkoutAnnouncementService {
     @ObservationIgnored private var isSessionCategorySet = false
     @ObservationIgnored private var isSessionActive = false
     @ObservationIgnored private var routeChangeObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var voicesChangeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var mediaServicesResetObserver: (any NSObjectProtocol)?
 
-    /// Whether an enhanced or premium voice for the announcement language is installed, `nil` until the installed voices were looked up
-    /// for the first time. Without one nothing is spoken.
-    public var isVoiceAvailable: Bool? { hasLookedUpVoice ? voice != nil : nil }
-
-    /// The name of the announcement language in that language, for example "English" or "Deutsch".
-    public var voiceLanguageName: String {
-        locale.language.languageCode.flatMap { locale.localizedString(forLanguageCode: $0.identifier) } ?? locale.identifier
+    /// Whether the speech model is installed and speaks the announcement language. Without it nothing is spoken.
+    public var isVoiceAvailable: Bool {
+        modelStore.state.isInstalled && SupertonicEngine.languages.contains(language)
     }
 
     init() {
         let locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
         self.locale = locale
-        let speechDelegate = SpeechDelegate { [weak self] utterance in self?.speechDidEnd(utterance) }
-        synthesizer.delegate = speechDelegate
-        self.speechDelegate = speechDelegate
+        self.language = locale.language.languageCode?.identifier ?? "en"
         routeChangeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
@@ -100,16 +96,6 @@ public final class WorkoutAnnouncementService {
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                 .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
             MainActor.assumeIsolated { self?.routeDidChange(reason: reason) }
-        }
-        voicesChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            let thread = Thread.isMainThread ? "main thread" : Thread.current.description
-            let timestamp = Date.now.formatted(.iso8601.time(includingFractionalSeconds: true))
-            Self.logger.debug("Installed voices changed, notified on \(thread, privacy: .public) at \(timestamp, privacy: .public).")
-            Task { @MainActor [weak self] in self?.installedVoicesDidChange() }
         }
         mediaServicesResetObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
@@ -121,12 +107,10 @@ public final class WorkoutAnnouncementService {
                 self?.isSessionActive = false
             }
         }
-        lookUpVoice()
     }
 
     isolated deinit {
         if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
-        if let voicesChangeObserver { NotificationCenter.default.removeObserver(voicesChangeObserver) }
         if let mediaServicesResetObserver { NotificationCenter.default.removeObserver(mediaServicesResetObserver) }
     }
 
@@ -135,13 +119,19 @@ public final class WorkoutAnnouncementService {
     /// monitoring it again after it was stopped announces nothing.
     func startMonitoring(_ recorder: WorkoutRecorder, userPreferences: UserPreferences) {
         monitoringTask?.cancel()
+        recordingStatusTask?.cancel()
         self.recorder = recorder
         self.userPreferences = userPreferences
         let events = recorder.events
-        warmUpSynthesizer()
         monitoringTask = Task {
             for await event in events {
                 announce(event)
+            }
+        }
+        let isRecording = Perceptions { [weak recorder] in recorder?.status.isCollectingData ?? false }
+        recordingStatusTask = Task {
+            for await isRecording in isRecording {
+                recordingDidChange(isRecording: isRecording)
             }
         }
     }
@@ -150,29 +140,58 @@ public final class WorkoutAnnouncementService {
     func stopMonitoring() {
         monitoringTask?.cancel()
         monitoringTask = nil
+        recordingStatusTask?.cancel()
+        recordingStatusTask = nil
         recorder = nil
         userPreferences = nil
+        recordingDidChange(isRecording: false)
     }
 
-    /// Speaks an example announcement in the units of the user and for the type of the recorded workout, `running` if no recorder is
-    /// monitored.
+    /// Speaks an example announcement with the voice of the user preferences, in their units and for the type of the recorded workout,
+    /// `running` if no recorder is monitored.
     /// - note: The sample is spoken even if announcements are disabled or no headphones are connected, so users can preview it. It is not
-    /// spoken if no voice is available.
+    /// spoken if no voice is available or while ``isSpeakingSample`` is `true`.
     public func speakSample() {
-        guard let voice else { return }
+        guard isVoiceAvailable, !isSpeakingSample else { return }
+        isSpeakingSample = true
         let preferences = userPreferences ?? UserPreferences(preferences: [:])
         speak(composer.sampleText(
             workoutType: recorder?.workoutType ?? .running,
             distanceUnit: preferences.safeDistanceUnit(),
             speedUnit: preferences.safeSpeedUnit(),
             locale: locale
-        ), voice: voice)
+        ))
+    }
+
+    /// Loads the speech model once it is installed and keeps it loaded until the calling task is cancelled, so a sample starts right
+    /// away. While it loads, ``isLoadingVoice`` is `true`.
+    public func keepVoiceLoaded() async {
+        voiceLoadedRequests += 1
+        defer {
+            voiceLoadedRequests -= 1
+            releaseSynthesizerIfUnused()
+        }
+        let isInstalled = Perceptions { [modelStore] in modelStore.state.isInstalled }
+        for await isInstalled in isInstalled where isInstalled && isVoiceAvailable {
+            await loadSynthesizer()
+        }
+    }
+
+    /// Stops speaking, releases the speech model and deletes it from the device.
+    public func deleteVoice() async {
+        pendingTexts.removeAll()
+        isSpeakingSample = false
+        synthesizer?.stopSpeaking()
+        deactivateSession()
+        _ = await synthesizerLoad?.value
+        releaseSynthesizer()
+        await modelStore.delete()
     }
 
     private func announce(_ event: WorkoutRecorderEvent) {
         guard let recorder, let userPreferences, userPreferences.announcementsEnabled else { return }
-        guard let voice else {
-            Self.logger.debug("Skipped announcement as no enhanced or premium voice is installed.")
+        guard isVoiceAvailable else {
+            Self.logger.debug("Skipped announcement as the speech model is not installed.")
             return
         }
         guard userPreferences.announcementOutput == .anyOutput || Self.isHeadphoneRouteActive() else {
@@ -185,116 +204,144 @@ public final class WorkoutAnnouncementService {
             distanceUnit: userPreferences.safeDistanceUnit(),
             speedUnit: userPreferences.safeSpeedUnit(),
             locale: locale
-        ), voice: voice)
+        ))
     }
 
-    private func speak(_ text: String, voice: AVSpeechSynthesisVoice) {
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        lastUtterance = utterance
-        pendingUtterances.append(utterance)
+    private func speak(_ text: String) {
+        pendingTexts.append(text)
         sessionGeneration += 1
         performSessionOperation { [self] in
+            guard !pendingTexts.isEmpty else { return }
+            guard let synthesizer = await loadSynthesizer() else {
+                pendingTexts.removeAll()
+                isSpeakingSample = false
+                return
+            }
+            guard !pendingTexts.isEmpty else { return }
             await activateSession()
-            for utterance in pendingUtterances {
-                synthesizer.speak(utterance)
+            let voiceIdentifier = userPreferences?.announcementVoice ?? SpeechModelStore.defaultVoiceIdentifier
+            let voice = synthesizer.engine.voices.first { $0.id == voiceIdentifier }
+            for text in pendingTexts {
+                synthesizer.speak(SpeechUtterance(text, language: language, voice: voice))
             }
-            pendingUtterances.removeAll()
+            pendingTexts.removeAll()
         }
     }
 
-    /// Synthesizes a short utterance without output, so the voice is loaded before the first announcement.
-    /// - note: While the voice is looked up, warming up is deferred until the lookup completes.
-    private func warmUpSynthesizer() {
-        guard scheduledVoiceLookup == nil, !isLookingUpVoice else {
-            isWarmUpDeferred = true
-            return
+    private func recordingDidChange(isRecording: Bool) {
+        guard isRecording != self.isRecording else { return }
+        self.isRecording = isRecording
+        if isRecording {
+            guard userPreferences?.announcementsEnabled == true, isVoiceAvailable else { return }
+            Task { await loadSynthesizer() }
+        } else {
+            releaseSynthesizerIfUnused()
         }
-        isWarmUpDeferred = false
-        guard let voice else { return }
-        let utterance = AVSpeechUtterance(string: "1")
-        utterance.voice = voice
-        synthesizer.write(utterance) { @Sendable _ in }
     }
 
-    private func installedVoicesDidChange() {
-        guard !isLookingUpVoice else {
-            isVoiceLookupRequested = true
-            return
-        }
-        scheduleVoiceLookup()
-    }
-
-    private func scheduleVoiceLookup() {
-        scheduledVoiceLookup?.cancel()
-        scheduledVoiceLookup = Task {
+    /// Loads the speech model, unless it is loaded or being loaded already, and warms it up afterwards.
+    /// - returns: The synthesizer, `nil` if the model is not installed or failed to load.
+    @discardableResult
+    private func loadSynthesizer() async -> TFSpeechSynthesizer? {
+        if let synthesizer { return synthesizer }
+        if let synthesizerLoad { return await synthesizerLoad.value }
+        guard let modelDirectory = modelStore.modelDirectory else { return nil }
+        isLoadingVoice = true
+        let load = Task { () -> TFSpeechSynthesizer? in
+            defer {
+                synthesizerLoad = nil
+                isLoadingVoice = false
+            }
+            let engine: SupertonicEngine
             do {
-                try await Task.sleep(for: Self.voiceLookupDelay)
+                let loadStart = ContinuousClock.now
+                engine = try await SupertonicEngine.load(
+                    modelDirectory: modelDirectory,
+                    defaultOptions: .init(maxChunkCharacters: Self.maxChunkCharacters)
+                )
+                let duration = ContinuousClock.now - loadStart
+                Self.logger.info("Loaded the speech model in \(duration.description, privacy: .public).")
             } catch {
-                return
+                Self.logger.error("Failed to load the speech model: \((error as CustomDebugStringConvertible).debugDescription).")
+                return nil
             }
-            scheduledVoiceLookup = nil
-            lookUpVoice()
+            guard modelStore.state.isInstalled else {
+                Self.logger.info("Discarded the loaded speech model as it was deleted meanwhile.")
+                return nil
+            }
+            install(TFSpeechSynthesizer(engine: engine))
+            return synthesizer
         }
+        synthesizerLoad = load
+        return await load.value
     }
 
-    /// Looks up the voice on the voice queue. If that takes longer than the timeout, the previous voice is kept until it completes.
-    private func lookUpVoice() {
-        isLookingUpVoice = true
-        let locale = locale
-        let timeout = Task {
+    /// Stores the synthesizer, observes its events and warms its model up, then releases it again if nothing uses it.
+    /// - note: Runs within the load task, so every caller awaiting the load gets a synthesizer that is stored and observed already.
+    private func install(_ synthesizer: TFSpeechSynthesizer) {
+        self.synthesizer = synthesizer
+        observeSpeechEvents(of: synthesizer)
+        let engine = synthesizer.engine
+        warmUpTask = Task {
             do {
-                try await Task.sleep(for: Self.voiceLookupTimeout)
-            } catch {
+                try await engine.warmUp()
+            } catch is CancellationError {
                 return
+            } catch {
+                Self.logger.error("Failed to warm up the speech model: \((error as CustomDebugStringConvertible).debugDescription).")
             }
-            let timeout = Self.voiceLookupTimeout.description
-            Self.logger.error("Installed voices were not looked up within \(timeout, privacy: .public), keeping the previous voice.")
         }
-        Task {
-            let voice = await withCheckedContinuation { (continuation: CheckedContinuation<AVSpeechSynthesisVoice?, Never>) in
-                Self.voiceQueue.async { continuation.resume(returning: Self.voice(for: locale)) }
+        releaseSynthesizerIfUnused()
+    }
+
+    private func observeSpeechEvents(of synthesizer: TFSpeechSynthesizer) {
+        let events = synthesizer.events()
+        speechEventsTask = Task { [weak self] in
+            for await event in events {
+                switch event {
+                case .finished, .cancelled:
+                    self?.speechDidEnd()
+                case .failed(_, let error):
+                    Self.logger.error("Failed to speak an announcement: \((error as CustomDebugStringConvertible).debugDescription).")
+                    self?.speechDidEnd()
+                case .started, .paused, .continued:
+                    break
+                }
             }
-            timeout.cancel()
-            didLookUpVoice(voice)
         }
     }
 
-    private func didLookUpVoice(_ newVoice: AVSpeechSynthesisVoice?) {
-        let isVoiceChanged = newVoice?.identifier != voice?.identifier
-        if isVoiceChanged {
-            voice = newVoice
-            if let newVoice {
-                pendingUtterances.forEach { $0.voice = newVoice }
-            }
-        }
-        if !hasLookedUpVoice {
-            hasLookedUpVoice = true
-        }
-        isLookingUpVoice = false
-        if isVoiceLookupRequested {
-            isVoiceLookupRequested = false
-            scheduleVoiceLookup()
-        }
-        if monitoringTask != nil, isVoiceChanged || isWarmUpDeferred {
-            warmUpSynthesizer()
-        }
+    private func speechDidEnd() {
+        guard synthesizer?.isSpeaking != true, pendingTexts.isEmpty else { return }
+        isSpeakingSample = false
+        deactivateSession()
+        releaseSynthesizerIfUnused()
+    }
+
+    /// Releases the speech model unless a recording is in progress or something is or will be spoken.
+    private func releaseSynthesizerIfUnused() {
+        guard !isRecording, voiceLoadedRequests == 0, pendingTexts.isEmpty, synthesizer?.isSpeaking != true else { return }
+        releaseSynthesizer()
+    }
+
+    private func releaseSynthesizer() {
+        guard synthesizer != nil else { return }
+        warmUpTask?.cancel()
+        warmUpTask = nil
+        speechEventsTask?.cancel()
+        speechEventsTask = nil
+        synthesizer = nil
+        Self.logger.info("Released the speech model.")
     }
 
     private func routeDidChange(reason: AVAudioSession.RouteChangeReason?) {
-        guard reason == .oldDeviceUnavailable, lastUtterance != nil,
+        guard reason == .oldDeviceUnavailable, synthesizer?.isSpeaking == true || !pendingTexts.isEmpty,
               userPreferences?.announcementOutput ?? .headphones == .headphones, !Self.isHeadphoneRouteActive()
         else { return }
         Self.logger.info("Stopped announcements as the headphones were disconnected.")
-        pendingUtterances.removeAll()
-        synthesizer.stopSpeaking(at: .immediate)
-        lastUtterance = nil
-        deactivateSession()
-    }
-
-    private func speechDidEnd(_ utterance: ObjectIdentifier) {
-        guard let lastUtterance, utterance == ObjectIdentifier(lastUtterance) else { return }
-        self.lastUtterance = nil
+        pendingTexts.removeAll()
+        isSpeakingSample = false
+        synthesizer?.stopSpeaking()
         deactivateSession()
     }
 
@@ -363,72 +410,5 @@ public final class WorkoutAnnouncementService {
 
     private static func isHeadphoneRouteActive() -> Bool {
         AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePortTypes.contains($0.portType) }
-    }
-
-    /// - warning: Blocks until the speech service responds, which can take minutes while voices are downloaded or deleted.
-    private nonisolated static func voice(for locale: Locale) -> AVSpeechSynthesisVoice? {
-        let systemLanguage = AVSpeechSynthesisVoice.currentLanguageCode()
-        let isSystemLanguage = Locale(identifier: systemLanguage).language.languageCode == locale.language.languageCode
-        let voice = bestVoice(for: locale, systemLanguage: isSystemLanguage ? systemLanguage : nil)
-        if voice == nil {
-            logger.notice("No enhanced or premium voice installed for the announcement language.")
-        }
-        return voice
-    }
-
-    private nonisolated static func bestVoice(for locale: Locale, systemLanguage: String?) -> AVSpeechSynthesisVoice? {
-        guard let languageCode = locale.language.languageCode else { return nil }
-        let preferredLanguageRegions = Locale.preferredLanguages
-            .map(Locale.Language.init(identifier:))
-            .filter { $0.languageCode == languageCode }
-            .compactMap(\.region)
-        let regionCandidates = preferredLanguageRegions + [
-            locale.language.region,
-            systemLanguage.flatMap { Locale.Language(identifier: $0).region },
-            Locale.Language(identifier: locale.language.maximalIdentifier).region,
-        ].compactMap { $0 }
-        let preferredRegions = regionCandidates.reduce(into: [Locale.Region]()) { if !$0.contains($1) { $0.append($1) } }
-        func rank(_ voice: AVSpeechSynthesisVoice) -> (Int, Int) {
-            let region = Locale.Language(identifier: voice.language).region
-            let regionRank = region.flatMap(preferredRegions.firstIndex(of:)) ?? preferredRegions.count
-            let qualityRank = voice.quality == .premium ? 0 : 1
-            return (regionRank, qualityRank)
-        }
-        let lookupStart = ContinuousClock.now
-        let voices = AVSpeechSynthesisVoice.speechVoices()
-        let lookupDuration = ContinuousClock.now - lookupStart
-        logger.debug("Looked up \(voices.count) installed voices in \(lookupDuration.description, privacy: .public).")
-        return voices
-            .filter { voice in
-                Locale.Language(identifier: voice.language).languageCode == languageCode
-                    && [.enhanced, .premium].contains(voice.quality)
-                    && voice.voiceTraits.isDisjoint(with: [.isNoveltyVoice, .isPersonalVoice])
-            }
-            .min { rank($0) < rank($1) }
-    }
-}
-
-extension WorkoutAnnouncementService {
-
-    private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, Sendable {
-
-        private let onEnd: @MainActor @Sendable (ObjectIdentifier) -> Void
-
-        init(onEnd: @escaping @MainActor @Sendable (ObjectIdentifier) -> Void) {
-            self.onEnd = onEnd
-        }
-
-        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-            notifyEnd(of: utterance)
-        }
-
-        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-            notifyEnd(of: utterance)
-        }
-
-        private func notifyEnd(of utterance: AVSpeechUtterance) {
-            let identifier = ObjectIdentifier(utterance)
-            Task { @MainActor in onEnd(identifier) }
-        }
     }
 }
