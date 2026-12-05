@@ -16,6 +16,8 @@ let package = Package(
         .package(url: "https://github.com/hyperoslo/Cache", from: "7.4.0"),
         .package(url: "https://github.com/apple/swift-async-algorithms", from: "1.1.1"),
         .package(url: "https://github.com/groue/Semaphore", from: "0.1.0"),
+        .package(url: "https://github.com/timfraedrich/TFSpeechSynthesizer", from: "1.0.0"),
+        .package(url: "https://github.com/weichsel/ZIPFoundation", from: "0.9.20"),
     ],
     targets: [
         .target(
@@ -26,6 +28,8 @@ let package = Package(
                 .product(name: "Cache", package: "Cache"),
                 .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
                 .product(name: "Semaphore", package: "Semaphore"),
+                .product(name: "TFSpeechSynthesizer", package: "TFSpeechSynthesizer"),
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ],
         ),
         .testTarget(

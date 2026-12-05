@@ -249,4 +249,18 @@ public class UserPreferences {
         get { value(for: UserPreferenceKeys.announcementOutput) ?? .headphones }
         set { setValue(newValue, for: UserPreferenceKeys.announcementOutput) }
     }
+    
+    /// The identifier of the voice announcements are spoken with, one of ``SpeechModelStore/voiceIdentifiers``. The default value is
+    /// ``SpeechModelStore/defaultVoiceIdentifier``.
+    public var announcementVoice: String {
+        get { value(for: UserPreferenceKeys.announcementVoice) ?? SpeechModelStore.defaultVoiceIdentifier }
+        set { setValue(newValue, for: UserPreferenceKeys.announcementVoice) }
+    }
+    
+    /// When the user accepted the license of the speech model announcements are spoken with, `nil` if they have not, in which case it
+    /// must not be downloaded.
+    public var voiceModelLicenseAcceptanceDate: Date? {
+        get { value(for: UserPreferenceKeys.voiceModelLicenseAcceptanceDate) }
+        set { setValue(newValue, for: UserPreferenceKeys.voiceModelLicenseAcceptanceDate) }
+    }
 }

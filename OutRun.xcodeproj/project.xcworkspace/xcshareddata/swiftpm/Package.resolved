@@ -1,5 +1,5 @@
 {
-  "originHash" : "543e6a5943d1afa628d93514df766ccb0b0866e8b248c4b65677880a4e4d7c07",
+  "originHash" : "54a711465dde9a30819b25e6a6f7f25fb33f7b804e4bea93ade2ca7f1ddd9146",
   "pins" : [
     {
       "identity" : "apikit",
@@ -214,6 +214,15 @@
       "location" : "https://github.com/timfraedrich/TFRouting",
       "state" : {
         "revision" : "8899e0768f931b2d767ccfe815aae9ca52729d13",
+        "version" : "1.0.0"
+      }
+    },
+    {
+      "identity" : "tfspeechsynthesizer",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/timfraedrich/TFSpeechSynthesizer",
+      "state" : {
+        "revision" : "6d93f910eb078a52beedc7d51f726dc432e3c94e",
         "version" : "1.0.0"
       }
     },

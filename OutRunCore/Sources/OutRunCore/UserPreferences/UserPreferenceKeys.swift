@@ -51,4 +51,6 @@ public enum UserPreferenceKeys {
     
     public static let announcementsEnabled = preferenceKey(for: "announcementsEnabled")
     public static let announcementOutput = preferenceKey(for: "announcementOutput")
+    public static let announcementVoice = preferenceKey(for: "announcementVoice")
+    public static let voiceModelLicenseAcceptanceDate = preferenceKey(for: "voiceModelLicenseAcceptanceDate")
 }
