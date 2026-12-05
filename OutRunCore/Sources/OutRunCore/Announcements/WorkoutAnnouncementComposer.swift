@@ -23,7 +23,7 @@ public struct WorkoutAnnouncementComposer: Sendable {
 
     public init() {}
 
-    /// Returns the text announcing the event, localized for the locale.
+    /// Returns the text announcing the event, localized for the locale, with its numbers spelled out.
     /// - parameter workoutType: Decides whether a split announces its pace or its speed, see ``WorkoutType/prefersSpeedOverPace``.
     /// - parameter distanceUnit: The unit of the splits, so every split is exactly one of it long. A pace is given per mile for miles and
     /// per kilometre for any other unit.
@@ -91,28 +91,16 @@ public struct WorkoutAnnouncementComposer: Sendable {
     }
 
     private func formattedDistance(_ meters: Double, unit: UnitLength, locale: Locale) -> String {
-        measurementFormatter(locale: locale).string(from: Measurement(value: meters, unit: UnitLength.meters).converted(to: unit))
+        SpokenMeasurementFormatter(locale: locale).string(from: Measurement(value: meters, unit: UnitLength.meters).converted(to: unit))
     }
 
     private func formattedSpeed(splitDuration: TimeInterval, distanceUnit: UnitLength, speedUnit: UnitSpeed, locale: Locale) -> String {
         let metersPerSecond = distanceUnit.converter.baseUnitValue(fromValue: 1) / splitDuration
-        return measurementFormatter(locale: locale).string(from: Measurement(value: metersPerSecond, unit: UnitSpeed.metersPerSecond).converted(to: speedUnit))
-    }
-
-    private func measurementFormatter(locale: Locale) -> MeasurementFormatter {
-        let formatter = MeasurementFormatter()
-        formatter.locale = locale
-        formatter.unitStyle = .long
-        formatter.unitOptions = .providedUnit
-        formatter.numberFormatter.maximumFractionDigits = 1
-        return formatter
+        let speed = Measurement(value: metersPerSecond, unit: UnitSpeed.metersPerSecond).converted(to: speedUnit)
+        return SpokenMeasurementFormatter(locale: locale).string(from: speed)
     }
 
     private func formattedDuration(_ duration: TimeInterval, locale: Locale) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.calendar?.locale = locale
-        formatter.allowedUnits = [.hour, .minute, .second]
-        formatter.unitsStyle = .full
-        return formatter.string(from: duration.rounded()) ?? ""
+        SpokenMeasurementFormatter(locale: locale).string(from: duration)
     }
 }
