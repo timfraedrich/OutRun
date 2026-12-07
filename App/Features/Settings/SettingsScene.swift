@@ -147,6 +147,9 @@ struct SettingsScene: View {
         Section {
             subpageButton("unit_settings", systemImage: "ruler.fill", padding: nil, route: .units)
             subpageButton("recording_settings", systemImage: "record.circle", route: .recording)
+            if core.announcementService != nil {
+                subpageButton("recording_settings_announcements", systemImage: "speaker.wave.2.fill", route: .announcements)
+            }
             subpageButton(
                 "apple_health",
                 route: SettingsPageRoute.appleHealth,

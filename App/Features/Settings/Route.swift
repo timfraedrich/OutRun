@@ -21,6 +21,8 @@ import TFRouting
 
 enum SettingsPageRoute: RouteProtocol {
     
+    case announcements
+    case announcementVoice
     case appleHealth
     case backup
     case cache
@@ -33,6 +35,8 @@ enum SettingsPageRoute: RouteProtocol {
     
     func content(in context: RouteContext) -> some View {
         switch self {
+        case .announcements: AnnouncementSettingsScene()
+        case .announcementVoice: VoiceSelectionScene()
         case .appleHealth: HealthSettingsScene()
         case .backup: BackupSettingsScene()
         case .cache: CacheSettingsScene()

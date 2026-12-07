@@ -52,8 +52,8 @@ public final class WorkoutAnnouncementService {
     /// Whether the speech model is being loaded, which an announcement or sample waits for. After the model was installed or the app was
     /// updated this takes about 10 seconds, otherwise about half a second.
     public private(set) var isLoadingVoice = false
-    /// Whether a sample is being spoken or waits to be, until it and everything queued with it is spoken.
-    public private(set) var isSpeakingSample = false
+    /// The identifier of the voice a sample is being spoken with or waits to be, until it and everything queued with it is spoken.
+    public private(set) var sampleVoice: String?
     private let composer = WorkoutAnnouncementComposer()
     private let locale: Locale
     private let language: String
@@ -68,8 +68,9 @@ public final class WorkoutAnnouncementService {
     @ObservationIgnored private var userPreferences: UserPreferences?
     @ObservationIgnored private var monitoringTask: Task<Void, Never>?
     @ObservationIgnored private var recordingStatusTask: Task<Void, Never>?
-    /// Texts waiting for the speech model to be loaded and the audio session to be activated.
-    @ObservationIgnored private var pendingTexts: [String] = []
+    /// Texts waiting for the speech model to be loaded and the audio session to be activated, with the identifier of the voice to speak
+    /// them with, `nil` for the voice of the user preferences.
+    @ObservationIgnored private var pendingTexts: [(text: String, voice: String?)] = []
     /// The last of the serially performed audio session operations.
     @ObservationIgnored private var sessionOperation: Task<Void, Never>?
     /// Incremented on every announcement, so a queued deactivation is skipped if an announcement arrived after it was requested.
@@ -78,6 +79,11 @@ public final class WorkoutAnnouncementService {
     @ObservationIgnored private var isSessionActive = false
     @ObservationIgnored private var routeChangeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var mediaServicesResetObserver: (any NSObjectProtocol)?
+
+    /// Whether a sample is being spoken or waits to be, until it and everything queued with it is spoken. See ``sampleVoice``.
+    public var isSpeakingSample: Bool {
+        sampleVoice != nil
+    }
 
     /// Whether the speech model is installed and speaks the announcement language. Without it nothing is spoken.
     public var isVoiceAvailable: Bool {
@@ -147,24 +153,37 @@ public final class WorkoutAnnouncementService {
         recordingDidChange(isRecording: false)
     }
 
-    /// Speaks an example announcement with the voice of the user preferences, in their units and for the type of the recorded workout,
-    /// `running` if no recorder is monitored.
+    /// Speaks an example announcement in the units of the user preferences and for the type of the recorded workout, `running` if no
+    /// recorder is monitored.
+    /// - parameter voice: The identifier of the voice to speak with, one of ``SpeechModelStore/voiceIdentifiers``, `nil` for the voice of
+    /// the user preferences.
     /// - note: The sample is spoken even if announcements are disabled or no headphones are connected, so users can preview it. It is not
     /// spoken if no voice is available or while ``isSpeakingSample`` is `true`.
-    public func speakSample() {
+    public func speakSample(voice: String? = nil) {
         guard isVoiceAvailable, !isSpeakingSample else { return }
-        isSpeakingSample = true
         let preferences = userPreferences ?? UserPreferences(preferences: [:])
+        let voice = voice ?? preferences.announcementVoice
+        sampleVoice = voice
         speak(composer.sampleText(
             workoutType: recorder?.workoutType ?? .running,
             distanceUnit: preferences.safeDistanceUnit(),
             speedUnit: preferences.safeSpeedUnit(),
             locale: locale
-        ))
+        ), voice: voice)
     }
 
-    /// Loads the speech model once it is installed and keeps it loaded until the calling task is cancelled, so a sample starts right
-    /// away. While it loads, ``isLoadingVoice`` is `true`.
+    /// Stops the sample, if ``isSpeakingSample`` is `true`, and everything queued with it.
+    public func stopSample() {
+        guard isSpeakingSample else { return }
+        pendingTexts.removeAll()
+        sampleVoice = nil
+        synthesizer?.stopSpeaking()
+        deactivateSession()
+        releaseSynthesizerIfUnused()
+    }
+
+    /// Loads the speech model once it is installed and keeps it loaded until the calling task is cancelled, so a sample starts right away.
+    /// While it loads, ``isLoadingVoice`` is `true`.
     public func keepVoiceLoaded() async {
         voiceLoadedRequests += 1
         defer {
@@ -180,7 +199,7 @@ public final class WorkoutAnnouncementService {
     /// Stops speaking, releases the speech model and deletes it from the device.
     public func deleteVoice() async {
         pendingTexts.removeAll()
-        isSpeakingSample = false
+        sampleVoice = nil
         synthesizer?.stopSpeaking()
         deactivateSession()
         _ = await synthesizerLoad?.value
@@ -207,21 +226,23 @@ public final class WorkoutAnnouncementService {
         ))
     }
 
-    private func speak(_ text: String) {
-        pendingTexts.append(text)
+    /// - parameter voice: The identifier of the voice to speak with, `nil` for the voice of the user preferences.
+    private func speak(_ text: String, voice: String? = nil) {
+        pendingTexts.append((text, voice))
         sessionGeneration += 1
         performSessionOperation { [self] in
             guard !pendingTexts.isEmpty else { return }
             guard let synthesizer = await loadSynthesizer() else {
                 pendingTexts.removeAll()
-                isSpeakingSample = false
+                sampleVoice = nil
                 return
             }
             guard !pendingTexts.isEmpty else { return }
             await activateSession()
-            let voiceIdentifier = userPreferences?.announcementVoice ?? SpeechModelStore.defaultVoiceIdentifier
-            let voice = synthesizer.engine.voices.first { $0.id == voiceIdentifier }
-            for text in pendingTexts {
+            let preferredVoice = userPreferences?.announcementVoice ?? SpeechModelStore.defaultVoiceIdentifier
+            for (text, voiceIdentifier) in pendingTexts {
+                let voiceIdentifier = voiceIdentifier ?? preferredVoice
+                let voice = synthesizer.engine.voices.first { $0.id == voiceIdentifier }
                 synthesizer.speak(SpeechUtterance(text, language: language, voice: voice))
             }
             pendingTexts.removeAll()
@@ -313,7 +334,7 @@ public final class WorkoutAnnouncementService {
 
     private func speechDidEnd() {
         guard synthesizer?.isSpeaking != true, pendingTexts.isEmpty else { return }
-        isSpeakingSample = false
+        sampleVoice = nil
         deactivateSession()
         releaseSynthesizerIfUnused()
     }
@@ -340,7 +361,7 @@ public final class WorkoutAnnouncementService {
         else { return }
         Self.logger.info("Stopped announcements as the headphones were disconnected.")
         pendingTexts.removeAll()
-        isSpeakingSample = false
+        sampleVoice = nil
         synthesizer?.stopSpeaking()
         deactivateSession()
     }

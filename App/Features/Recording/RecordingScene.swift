@@ -221,7 +221,11 @@ struct RecordingScene: View {
         if !keepUserCentered {
             ToolbarItem(placement: .primaryAction) {
                 keepUserCenteredButton
-                    .labelStyle(.titleAndIcon)
+            }
+        }
+        if core.announcementService?.isVoiceAvailable == true {
+            ToolbarItem(placement: .primaryAction) {
+                announcementsButton
             }
         }
         ToolbarItem(placement: .cancellationAction) {
@@ -250,18 +254,37 @@ struct RecordingScene: View {
     }
     
     @ViewBuilder private var keepUserCenteredButton: some View {
-        let button = Button {
-            withAnimation {
-                keepUserCentered = true
+        toolbarButtonStyle(
+            Button("center", systemImage: "location") {
+                withAnimation {
+                    keepUserCentered = true
+                }
             }
-        } label: {
-            HStack {
-                Image(systemName: "location.fill.viewfinder")
-                Text("center")
-            }
-            .font(.headline)
-            .padding(.horizontal, .extraSmall)
+        )
+    }
+
+    @ViewBuilder private var announcementsButton: some View {
+        let isEnabled = userPreferences.announcementsEnabled
+        let systemImage = switch userPreferences.announcementOutput {
+        case .headphones: isEnabled ? "headphones" : "headphones.slash"
+        case .anyOutput: isEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill"
         }
+        toolbarButtonStyle(
+            Button {
+                userPreferences.announcementsEnabled.toggle()
+            } label: {
+                Image(systemName: systemImage)
+                    .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
+                    .animation(.default, value: isEnabled)
+            }
+        )
+        .accessibilityLabel(Text("recording_settings_announcements"))
+        .accessibilityValue(isEnabled ? Text("accessibility_value_on") : Text("accessibility_value_off"))
+    }
+
+    @ViewBuilder
+    private func toolbarButtonStyle(_ button: some View) -> some View {
+        let button = button.labelStyle(.iconOnly)
         if #available(iOS 26.0, *) {
             button.tint(.primary)
         } else {
@@ -346,6 +369,5 @@ struct RecordingScene: View {
 
     private func dismissFinishedWorkoutNotice() {
         finishedWorkoutID = nil
-        // SHOW RATING HERE?
     }
 }
